@@ -1,0 +1,68 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {D1Store,initializeD1,encodeState,decodeState} from '../src/storage.js';
+import {freshState,normalizeState,authCommand,authenticate,digest,command} from '../src/service.js';
+
+// Exercise the actual migration SQL and D1 prepared-statement/batch contract
+// against SQLite. Cloudflare network/runtime is verified separately by dry-run.
+class LocalD1{
+ constructor(){this.sqlite=new DatabaseSync(':memory:');this.batchCount=0;this.failAt=null;}
+ prepare(sql){const d=this;const statement=(args=[])=>({bind:(...params)=>statement(params),run:async()=>({success:true,meta:d.sqlite.prepare(sql).run(...args)}),all:async()=>({success:true,results:d.sqlite.prepare(sql).all(...args)}),execute:()=>d.sqlite.prepare(sql).run(...args)});return statement()}
+ async batch(statements){this.batchCount++;this.sqlite.exec('BEGIN');try{let result=statements.map((s,i)=>{if(i===this.failAt)throw new Error('simulated D1 failure');return {success:true,meta:s.execute()}});this.sqlite.exec('COMMIT');return result}catch(e){this.sqlite.exec('ROLLBACK');throw e}}
+ close(){this.sqlite.close()}
+}
+const count=db=>db.sqlite.prepare('SELECT COUNT(*) AS n FROM salmon_state_v1').get().n;
+test('D1 schema, logical partition records, paging, Korean/emoji chunk round trip',async()=>{
+ const db=new LocalD1();try{
+  db.sqlite.exec(readFileSync(new URL('../migrations/0001_salmon_state.sql',import.meta.url),'utf8'));
+  const repo=new D1Store(db);assert.equal(await repo.load(),null);const s=freshState();
+  s.users=Array.from({length:130},(_,i)=>({id:'user-'+i,nick:'연어'+i,status:'approved'}));
+  s.rooms=[{id:'room1',messages:[{text:'가'.repeat(39985)+'🐟'.repeat(50001)}]}];
+  s.gifts={'member':{extend:2}};s.pvp.matches=[{id:'m1',boards:{x:{score:21}}}];s.pvp.queue=[{id:'member',seen:1}];s.queue=['member','other'];s.revision=3;
+  await repo.save(s);assert(count(db)>130);assert.deepEqual(await new D1Store(db).load(),s);assert.deepEqual(decodeState(encodeState(s)),s);
+  const before=db.batchCount;assert.equal(await repo.save(s),0);assert.equal(db.batchCount,before);
+  s.coins.member=10;s.revision++;assert.equal(await repo.save(s),3); // revision, new entry, map index
+  assert.deepEqual(await new D1Store(db).load(),s);
+  s.rooms[0].messages=[];s.users.splice(10,1);s.queue=[];delete s.coins.member;s.revision++;
+  await repo.save(s);assert.deepEqual(await new D1Store(db).load(),s);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM salmon_state_v1 WHERE record=?").get(JSON.stringify(['rooms','item','room1'])).n,1);
+ }finally{db.close()}
+});
+test('D1 atomic batch rollback, reload and retry without partial coin or attendance state',async()=>{
+ const db=new LocalD1();try{
+  const repo=new D1Store(db);await repo.load();const s=freshState();await repo.save(s);const previous=structuredClone(s);
+  s.coins.u=10;s.dailyUsage.u={date:'2026-12-20',attendance:true,solo:0,pvp:0};s.revision++;
+  db.failAt=1;await assert.rejects(repo.save(s),/simulated D1 failure/);assert.deepEqual(await new D1Store(db).load(),previous);
+  db.failAt=null;const recovered=new D1Store(db);await recovered.load();await recovered.save(s);assert.deepEqual(await new D1Store(db).load(),s)
+ }finally{db.close()}
+});
+test('legacy DO migration is one-time, retains existing data, refuses conflicting or missing DB',async()=>{
+ const db=new LocalD1();try{
+  let marked=false,reads=0;const old=freshState();old.coins.u=147;old.revision=5;
+  const opts={migrated:false,readLegacy:()=>{reads++;return structuredClone(old)},markMigrated:()=>{marked=true},fresh:freshState,normalize:normalizeState};
+  db.failAt=1;await assert.rejects(initializeD1(new D1Store(db),opts));assert.equal(marked,false);assert.equal(count(db),0);
+  db.failAt=null;const migrated=await initializeD1(new D1Store(db),opts);assert(marked);assert.deepEqual(migrated,old);assert.deepEqual(await new D1Store(db).load(),old);
+  const repo=new D1Store(db);const s=await repo.load();s.coins.u=210;s.revision++;await repo.save(s);const before=reads;
+  assert.deepEqual(await initializeD1(new D1Store(db),{...opts,migrated:true}),s);assert.equal(reads,before);
+  await assert.rejects(initializeD1(new D1Store(db),opts),/conflict/);assert.deepEqual(await new D1Store(db).load(),s);
+  db.sqlite.exec('DELETE FROM salmon_state_v1');await assert.rejects(initializeD1(new D1Store(db),{...opts,migrated:true}),/empty/);
+ }finally{db.close()}
+});
+test('D1 reload preserves real authentication, attendance coins, tickets, and active chats',async()=>{
+ const db=new LocalD1();try{
+  const repo=new D1Store(db);await repo.load();let s=freshState();const env={MASTER_NICK:'master'};
+  const a=await authCommand(s,'signup',{nick:'연어1',password:'test-pass-1',relationship:'없음',position:'기타',appeal:'hello'},env,'ip1');
+  const b=await authCommand(s,'signup',{nick:'연어2',password:'test-pass-2',relationship:'없음',position:'기타',appeal:'hello'},env,'ip2');
+  for(const [x,alias] of [[a,'새우'],[b,'고래']])await command(s,'master','alias',{id:x.id,alias,approve:true});
+  await command(s,a.id,'attendance');await command(s,'master','grant',{member:a.id,type:'extend',quantity:1});
+  const old=Date.now;Date.now=()=>Date.parse('2026-12-17T15:00:00Z');try{
+   await command(s,a.id,'match');await command(s,b.id,'match');const r=s.rooms[0];
+   await command(s,a.id,'message',{roomId:r.id,message:'🐟 연어채팅'});
+   await repo.save(s);
+   let other=await new D1Store(db).load();assert.equal(authenticate(other,await digest(a.token)),a.id);assert.equal(other.coins[a.id],10);assert.equal(other.gifts[a.id].extend,1);assert.equal(other.rooms[0].messages[0].text,'🐟 연어채팅');
+   const logged=await authCommand(other,'login',{nick:'연어1',password:'test-pass-1'},env,'new-device');assert.equal(logged.id,a.id);
+  }finally{Date.now=old}
+ }finally{db.close()}
+});

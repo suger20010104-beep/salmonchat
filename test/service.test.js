@@ -1,0 +1,240 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {freshState,normalizeState,authCommand,authenticate,digest,command,project,maintain} from '../src/service.js';
+import * as E from '../src/engine.js';
+const env={MASTER_PASSWORD:'test-only-admin-secret-123',MASTER_NICK:'master'};
+async function setup(){let d=freshState();let admin=await authCommand(d,'master-login',{nick:'master',password:env.MASTER_PASSWORD},env,'master-ip');
+ const a=await authCommand(d,'signup',{nick:'회원A',password:'pass12345',relationship:'없음',position:'리드',appeal:'안녕하세요'},env,'a-ip');
+ const b=await authCommand(d,'signup',{nick:'회원B',password:'pass12345',relationship:'없음',position:'기타',appeal:'반갑습니다'},env,'b-ip');
+ assert.equal(authenticate(d,await digest(admin.token)),'master');assert.equal(authenticate(d,await digest(a.token)),a.id);
+ await command(d,'master','alias',{id:a.id,alias:'달빛',approve:true});await command(d,'master','alias',{id:b.id,alias:'별빛',approve:true});
+ return {d,a:a.id,b:b.id}}
+test('authentication, authorization and private member projections',async()=>{let d=freshState();assert.equal(d.users.length,0);let a=await authCommand(d,'signup',{nick:'one',password:'good-pass-123',relationship:'없음',position:'기타',appeal:'hello'},env,'x');assert.equal(E.user(d,a.id).status,'pending');assert.notEqual(E.user(d,a.id).passwordHash,'good-pass-123');
+ await assert.rejects(command(d,a.id,'grant',{member:a.id,type:'identity',quantity:99}));await assert.rejects(command(d,a.id,'solo-start',{game:'number'}));await assert.rejects(authCommand(d,'login',{nick:'one',password:'bad-pass'},env,'y'));
+ let logged=await authCommand(d,'login',{nick:'one',password:'good-pass-123'},env,'z');assert.equal(logged.id,a.id);assert(!JSON.stringify(project(d,'master')).includes('passwordHash'));assert(!JSON.stringify(project(d,a.id)).includes('passwordSalt'));assert.equal(project(d,null).state.users.length,0);assert(!JSON.stringify(project(d,null)).includes('one'));
+ await command(d,'master','alias',{id:a.id,alias:'익명A',approve:true});assert.equal(E.user(d,a.id).status,'approved');await assert.rejects(command(d,a.id,'prices',{theme:1}));await authCommand(d,'logout',{},env,'x',await digest(logged.token));assert.equal(authenticate(d,await digest(logged.token)),null)})
+test('chat matching rules, ticket consent, scoped messages, preservation, purchase',async()=>{let {d,a,b}=await setup();const old=Date.now;Date.now=()=>Date.parse('2026-12-17T15:00:00Z');try{
+ await command(d,a,'match');await command(d,b,'match');let r=E.active(d,a);assert(r&&r.pair.includes(b));await command(d,a,'message',{message:'테스트 개인 대화',roomId:r.id});assert(project(d,b).state.rooms[0].messages.some(x=>x.text==='테스트 개인 대화'));assert.equal(project(d,'master').state.rooms[0].messages.length,0);assert.equal(project(d,a).state.rooms[0].nicks[b],'');
+ await command(d,'master','grant',{member:a,type:'identity',quantity:1});await command(d,a,'identity-request',{roomId:r.id});await command(d,b,'identity-accept',{roomId:r.id});assert.equal(project(d,a).state.rooms[0].nicks[b],'회원B');assert.equal(project(d,b).state.rooms[0].nicks[a],'');
+ await command(d,'master','grant',{member:a,type:'extend',quantity:1});await command(d,a,'extend-request',{roomId:r.id});await command(d,b,'extend-accept',{roomId:r.id});assert.equal(r.expires-r.started,48*E.H);
+ await command(d,a,'leave',{roomId:r.id});await command(d,a,'save-room',{id:r.id});assert.equal(d.saves[a].length,1);Date.now=()=>r.ended+12*E.H+1;maintain(d,a);assert(r.purged&&r.messages.length===0);assert(d.saves[a][0].messages.length>0);assert.equal(project(d,b).state.saves[b].length,0);
+ E.coinChange(d,a,500,'test');await command(d,a,'buy',{type:'theme',price:80});assert.equal(E.coinBalance(d,a),420);assert.equal(E.countGift(d,a,'theme'),1);await assert.rejects(command(d,a,'buy',{type:'font',price:1}));await command(d,a,'theme',{theme:{background:'#080808',panel:'#151515',accent:'#ff80ba',text:'#ffffff'}});assert.equal(E.countGift(d,a,'theme'),0)
+ }finally{Date.now=old}})
+test('Saturday matching only equal answers, priority and designated validation',async()=>{let {d,a,b}=await setup();const old=Date.now;Date.now=()=>Date.parse('2026-12-18T15:00:00Z');try{await command(d,'master','question',{text:'오늘은?',options:['가','나','다']});await assert.rejects(command(d,a,'match'));let q=d.saturdayQuestion.id,date=E.nextSaturdayDate(d);await command(d,a,'answer',{question:q,date,choice:0});await command(d,b,'answer',{question:q,date,choice:1});await command(d,a,'match');await command(d,b,'match');assert.equal(d.rooms.length,0);await command(d,'master','grant',{member:a,type:'designated',quantity:1});await assert.rejects(command(d,a,'designate',{id:b}));assert.equal(E.countGift(d,a,'designated'),1);await command(d,'master','question',{text:'다른 질문',options:['1','2','3']});q=d.saturdayQuestion.id;await command(d,a,'answer',{question:q,date,choice:2});await command(d,b,'answer',{question:q,date,choice:2});await command(d,a,'designate',{id:b});assert(E.active(d,a));assert.equal(E.countGift(d,a,'designated'),0)}finally{Date.now=old}})
+test('server-side solo starts and validated moves, hidden cards and no claimed rewards',async()=>{let {d,a}=await setup();await command(d,a,'solo-start',{game:'blocks'});let g=d.solos[a].g;assert.equal(g.piece.cells.length,4);let p=project(d,a).solo.g;assert.equal(p.rng,undefined);assert.equal(p.bag,undefined);await command(d,a,'solo-action',{game:'blocks',roundId:g.roundId,action:'hold'});assert(g.holdUsed);await assert.rejects(command(d,a,'solo-action',{game:'blocks',roundId:'fake',action:'drop'}));
+ await command(d,a,'solo-start',{game:'number'});g=d.solos[a].g;assert.equal(g.board.flat().filter(Boolean).length,2);await command(d,a,'solo-action',{game:'number',roundId:g.roundId,action:'left',score:10000});assert(g.score<10000);
+ await command(d,a,'solo-start',{game:'spider',level:4});g=d.solos[a].g;p=project(d,a).solo.g;assert.equal(p.columns[0][0].rank,undefined);assert.equal(p.stock[0].rank,undefined);await command(d,a,'solo-action',{game:'spider',roundId:g.roundId,action:'deal'});assert.equal(g.stock.length,40);
+ await command(d,a,'solo-start',{game:'omok',level:1});g=d.solos[a].g;await command(d,a,'solo-action',{game:'omok',roundId:g.roundId,action:'place',row:7,col:7});assert.equal(g.moves.length,2);await assert.rejects(command(d,a,'solo-action',{game:'omok',roundId:g.roundId,action:'place',row:7,col:7}));await command(d,a,'solo-action',{game:'omok',roundId:g.roundId,action:'finish',won:true});assert.equal(E.coinBalance(d,a),0)})
+test('two accounts play online omok and only winner receives 30 coins; rematch blocks',async()=>{let {d,a,b}=await setup();await command(d,a,'pvp-join',{game:'omok'});await command(d,b,'pvp-join',{game:'omok'});let m=E.pvpActiveMatch(d.pvp,a);assert(m);assert.equal(project(d,b).pvp.matches[0].id,m.id);await assert.rejects(command(d,b,'pvp-omok',{match:m.id,row:7,col:0}));
+ for(let i=0;i<5;i++){await command(d,a,'pvp-omok',{match:m.id,row:7,col:i});if(i<4)await command(d,b,'pvp-omok',{match:m.id,row:6,col:i})}assert.equal(m.winner,a);maintain(d,a);maintain(d,b);assert.equal(E.coinBalance(d,a),30);assert.equal(E.coinBalance(d,b),0);
+ await command(d,a,'pvp-join',{game:'blocks'});await command(d,b,'pvp-join',{game:'blocks'});m=E.pvpActiveMatch(d.pvp,a);assert.equal(m.boards[a].piece.kind,m.boards[b].piece.kind);await command(d,a,'pvp-block',{match:m.id,action:'hold'});assert(m.boards[a].holdUsed&&!m.boards[b].holdUsed);await command(d,b,'pvp-leave');maintain(d,a);assert.equal(E.coinBalance(d,a),60);assert.equal(E.coinBalance(d,b),0)})
+
+
+test('same account works on another device after storage reload; logout is isolated',async()=>{
+ let d=freshState();const mobile=await authCommand(d,'signup',{nick:'기기공유',password:'portable-pass-123',relationship:'없음',position:'기타',appeal:'안녕'},env,'mobile-ip');
+ await command(d,'master','alias',{id:mobile.id,alias:'연어',approve:true});
+ await command(d,'master','grant',{member:mobile.id,type:'extend',quantity:2});
+ E.coinChange(d,mobile.id,120,'test');
+ await command(d,mobile.id,'profile',{relationship:'없음',position:'기타',appeal:'모바일에서 수정'});
+ // Simulate durable storage serialization, restart and a second device without cookies.
+ d=normalizeState(JSON.parse(JSON.stringify(d)));
+ const pc=await authCommand(d,'login',{nick:'기기공유',password:'portable-pass-123'},env,'pc-ip');
+ const mHash=await digest(mobile.token),pHash=await digest(pc.token);
+ assert.notEqual(mobile.token,pc.token);
+ assert.equal(authenticate(d,mHash),pc.id);assert.equal(authenticate(d,pHash),mobile.id);
+ assert.equal(project(d,pc.id).state.users[0].alias,'연어');
+ assert.equal(project(d,pc.id).state.users[0].appeal,'모바일에서 수정');
+ assert.equal(E.coinBalance(d,pc.id),120);assert.equal(E.countGift(d,pc.id,'extend'),2);
+ await command(d,pc.id,'solo-start',{game:'number'});
+ await authCommand(d,'logout',{},env,'mobile-ip',mHash);
+ assert.equal(authenticate(d,mHash),null);assert.equal(authenticate(d,pHash),pc.id);
+ assert.equal(d.solos[pc.id].g.status,'playing');
+ const another=await authCommand(d,'login',{nick:'기기공유',password:'portable-pass-123'},env,'third-device');
+ assert.equal(another.id,pc.id);assert.equal(E.coinBalance(d,another.id),120);
+ await command(d,'master','password',{id:pc.id,password:'new-portable-pass'});
+ assert.equal(authenticate(d,pHash),null);assert.equal(authenticate(d,await digest(another.token)),null);
+ await assert.rejects(authCommand(d,'login',{nick:'기기공유',password:'portable-pass-123'},env,'fourth-device'));
+ assert.equal((await authCommand(d,'login',{nick:'기기공유',password:'new-portable-pass'},env,'fourth-device')).id,pc.id);
+});
+
+const kst=s=>Date.parse(s+'+09:00');
+test('KST weekly schedule boundaries and next alarm wake-up',()=>{
+ const samples=[
+  ['2026-12-17T20:59:59','closed'],['2026-12-17T21:00:00','pre'],
+  ['2026-12-17T23:59:59','pre'],['2026-12-18T00:00:00','live'],['2026-12-18T08:59:59','live'],
+  ['2026-12-18T09:00:00','closed'],['2026-12-18T20:59:59','closed'],
+  ['2026-12-18T21:00:00','pre'],['2026-12-19T00:00:00','live'],['2026-12-19T09:00:00','closed'],
+  ['2026-12-19T21:00:00','pre'],['2026-12-20T00:00:00','live'],['2026-12-20T09:00:00','closed'],
+  ['2026-12-20T21:00:00','closed'],['2026-12-21T00:00:00','closed']
+ ];
+ for(const [when,phase] of samples)assert.equal(E.matchWindow(kst(when)).phase,phase,when);
+ assert.equal(E.nextMatchBoundary(kst('2026-12-17T21:00:00')),kst('2026-12-18T00:00:00'));
+ assert.equal(E.nextMatchBoundary(kst('2026-12-18T00:00:00')),kst('2026-12-18T09:00:00'));
+ assert.equal(E.nextMatchBoundary(kst('2026-12-18T09:00:00')),kst('2026-12-18T21:00:00'));
+ assert.equal(E.nextMatchBoundary(kst('2026-12-20T09:00:00')),kst('2026-12-24T21:00:00'));
+});
+
+async function extraMember(d,n){
+ const x=await authCommand(d,'signup',{nick:'추가'+n,password:'pass12345',relationship:'없음',position:'기타',appeal:'안녕'},env,'extra-'+n);
+ await command(d,'master','alias',{id:x.id,alias:'별'+n,approve:true});return x.id
+}
+test('Thursday pre-registration is durable; midnight offline batch, live leftovers and cutoff',async()=>{
+ let {d,a,b}=await setup();const c=await extraMember(d,1),e=await extraMember(d,2),f=await extraMember(d,3),original=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-17T20:59:59');await assert.rejects(command(d,a,'match'));
+  Date.now=()=>kst('2026-12-17T21:00:00');await command(d,a,'match');await command(d,b,'match');await command(d,c,'match');await command(d,c,'match');
+  assert.equal(d.queue.length,3);assert.equal(d.rooms.length,0);assert(d.queueBatchPending);
+  assert.equal(d.queueSlot,kst('2026-12-18T00:00:00'));assert.equal(project(d,a).state.queueSlot,d.queueSlot);
+  await command(d,c,'cancel-match');assert.equal(d.queue.length,2);await command(d,c,'match');
+  // Simulates the Durable Object sleeping and waking with no authenticated users online.
+  d=normalizeState(JSON.parse(JSON.stringify(d)));
+  Date.now=()=>kst('2026-12-17T23:59:59');maintain(d);assert.equal(d.rooms.length,0);
+  Date.now=()=>kst('2026-12-18T00:00:03');maintain(d);assert.equal(d.rooms.length,1);assert.equal(d.rooms[0].started,kst('2026-12-18T00:00:03'));assert.equal(d.rooms[0].matchMode,'scheduled');assert.equal(d.rooms[0].expires,kst('2026-12-19T00:00:03'));
+  assert.equal(d.queue.length,1);let remaining=d.queue[0];maintain(d);assert.equal(d.rooms.length,1);
+  Date.now=()=>kst('2026-12-18T00:30:00');await command(d,e,'match');assert.equal(d.rooms.length,2);assert(E.active(d,remaining).pair.includes(e));assert.equal(E.active(d,e).started,Date.now());assert.equal(E.active(d,e).matchMode,'live');
+  Date.now=()=>kst('2026-12-18T08:59:59');await command(d,f,'match');assert(d.queue.includes(f));
+  Date.now=()=>kst('2026-12-18T09:00:00');maintain(d);assert.equal(d.queue.length,0);assert.equal(d.queueSlot,null);await assert.rejects(command(d,f,'match'));assert(E.active(d,e));
+  Date.now=()=>kst('2026-12-18T21:00:00');maintain(d);assert.equal(d.queue.length,0);
+ }finally{Date.now=original}
+});
+test('Friday evening question and next-day reservations while prior chat expires at midnight; Sunday normal matching',async()=>{
+ let {d,a,b}=await setup();const c=await extraMember(d,4),e=await extraMember(d,5),f=await extraMember(d,6),original=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-18T00:00:00');await command(d,a,'match');await command(d,b,'match');let friday=E.active(d,a);assert(friday);
+  await command(d,'master','question',{text:'어떤 대화?',options:['A','B','C']});let q=d.saturdayQuestion.id;
+  Date.now=()=>kst('2026-12-18T20:59:59');assert(!E.isSaturday(d));await assert.rejects(command(d,a,'answer',{question:q,date:'2026-12-19',choice:0}));
+  Date.now=()=>kst('2026-12-18T21:00:00');assert(E.isSaturday(d));assert.equal(E.nextSaturdayDate(d),'2026-12-19');
+  await assert.rejects(command(d,f,'match'));for(const [id,choice] of [[a,0],[b,1],[c,0],[e,1]]){await command(d,id,'answer',{question:q,date:'2026-12-19',choice});await command(d,id,'match')}
+  assert.equal(d.queue.length,4);assert.equal(d.rooms.length,1);
+  Date.now=()=>kst('2026-12-19T00:00:00');maintain(d);assert.equal(friday.ended,Date.now());assert.equal(d.rooms.length,3);assert(E.active(d,a).pair.includes(c));assert(E.active(d,b).pair.includes(e));assert.equal(E.active(d,a).saturday.choice,0);assert.equal(E.active(d,b).saturday.choice,1);assert.equal(d.queue.length,0);
+  Date.now=()=>kst('2026-12-19T21:00:00');assert(!E.isSaturday(d));for(const id of [a,b,c,e])await command(d,id,'match');assert.equal(d.queue.length,4);
+  Date.now=()=>kst('2026-12-20T00:00:00');maintain(d);assert.equal(d.rooms.filter(r=>!r.ended).length,2);assert(d.rooms.filter(r=>!r.ended).every(r=>!r.saturday));
+ }finally{Date.now=original}
+});
+test('accepting a chat extension cancels the upcoming reservation for both participants',async()=>{
+ let {d,a,b}=await setup();const original=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-18T00:00:00');await command(d,a,'match');await command(d,b,'match');let room=E.active(d,a);
+  await command(d,'master','question',{text:'질문?',options:['A','B','C']});
+  Date.now=()=>kst('2026-12-18T21:00:00');for(const id of [a,b]){await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0});await command(d,id,'match')}
+  assert.equal(d.queue.length,2);await command(d,'master','grant',{member:a,type:'extend',quantity:1});await command(d,a,'extend-request',{roomId:room.id});await command(d,b,'extend-accept',{roomId:room.id});maintain(d);
+  assert(room.extended);assert.equal(d.queue.length,0);await assert.rejects(command(d,a,'match'));
+  Date.now=()=>kst('2026-12-19T00:00:00');maintain(d);assert.equal(d.rooms.length,1);assert.equal(E.active(d,a),room);
+ }finally{Date.now=original}
+});
+test('pre-registration blocks instant designation; priority remains a master-only immediate exception',async()=>{
+ let {d,a,b}=await setup();const original=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-17T21:00:00');await command(d,'master','grant',{member:a,type:'designated',quantity:1});
+  await assert.rejects(command(d,a,'designate',{id:b}));assert.equal(E.countGift(d,a,'designated'),1);
+  await command(d,b,'match');await command(d,'master','grant',{member:a,type:'priority',quantity:1});await command(d,a,'priority');
+  let req=E.pendingPriority(d,a);await command(d,'master','priority-pair',{request:req.id,id:b});
+  assert.equal(d.rooms[0].kind,'priority');assert.equal(d.rooms[0].started,Date.now());assert.equal(d.queue.length,0);
+ }finally{Date.now=original}
+});
+
+test('Sunday chats keep their own exact deadline on Monday and Tuesday, not the weekend cutoff',async()=>{
+ const {d,a,b}=await setup(),c=await extraMember(d,7),e=await extraMember(d,8),original=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-20T08:15:30');
+  await command(d,a,'match');await command(d,b,'match');await command(d,c,'match');await command(d,e,'match');
+  let normal=E.active(d,a),long=E.active(d,c);assert.equal(normal.started,Date.now());assert.equal(normal.expires,kst('2026-12-21T08:15:30'));
+  await command(d,'master','grant',{member:c,type:'extend',quantity:1});
+  Date.now=()=>kst('2026-12-20T21:00:00');maintain(d);assert.equal(E.matchWindow().phase,'closed');
+  await command(d,a,'message',{roomId:normal.id,message:'일요일 저녁 대화'});
+  await command(d,c,'extend-request',{roomId:long.id});
+  Date.now=()=>kst('2026-12-21T08:15:29');maintain(d);
+  await command(d,b,'message',{roomId:normal.id,message:'월요일에도 대화'});
+  await command(d,e,'extend-accept',{roomId:long.id});assert.equal(long.expires,kst('2026-12-22T08:15:30'));assert(long.extended);
+  Date.now=()=>normal.expires;await assert.rejects(command(d,a,'message',{roomId:normal.id,message:'시간이 끝난 메시지'}));
+  maintain(d);assert.equal(normal.ended,normal.expires);assert.equal(E.active(d,a),undefined);
+  assert.equal(E.active(d,c),long);await command(d,e,'message',{roomId:long.id,message:'연장 대화 계속'});
+  // Weekday features remain usable independent of the chat or matching hours.
+  await command(d,a,'profile',{relationship:'없음',position:'기타',appeal:'월요일 수정'});
+  await command(d,a,'solo-start',{game:'number'});assert.equal(d.solos[a].g.status,'playing');
+  await assert.rejects(command(d,a,'match'));
+  Date.now=()=>normal.expires+12*E.H;maintain(d);assert(normal.purged);
+  Date.now=()=>long.expires-1;await command(d,c,'message',{roomId:long.id,message:'화요일 마지막 메시지'});
+  Date.now=()=>long.expires;await assert.rejects(command(d,c,'message',{roomId:long.id,message:'48시간 이후'}));maintain(d);assert.equal(long.ended,long.expires);
+  await command(d,c,'save-room',{id:long.id});assert.equal(d.saves[c].length,1);
+ }finally{Date.now=original}
+});
+
+test('full 24 hours for a delayed midnight batch; next reservation waits until the old room ends',async()=>{
+ const {d,a,b}=await setup(),original=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-17T21:00:00');await command(d,a,'match');await command(d,b,'match');
+  Date.now=()=>kst('2026-12-18T00:00:07');maintain(d);let old=E.active(d,a);assert.equal(old.started,Date.now());assert.equal(old.expires,old.started+24*E.H);
+  await command(d,'master','question',{text:'질문?',options:['A','B','C']});
+  Date.now=()=>kst('2026-12-18T21:00:00');for(const id of [a,b]){await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0});await command(d,id,'match')}
+  Date.now=()=>kst('2026-12-19T00:00:00');maintain(d);assert.equal(d.rooms.length,1);assert.equal(d.queue.length,2);assert.equal(E.active(d,a),old);
+  Date.now=()=>old.expires;maintain(d);let fresh=E.active(d,a);assert.notEqual(fresh.id,old.id);assert.equal(fresh.started,Date.now());assert.equal(fresh.expires,Date.now()+24*E.H);
+  await assert.rejects(command(d,a,'message',{roomId:old.id,message:'이전 상대에게 쓴 메시지'}));
+  await assert.rejects(command(d,a,'leave',{roomId:old.id}));
+  await command(d,a,'message',{roomId:fresh.id,message:'새 대화'});assert.equal(fresh.messages.at(-1).text,'새 대화');
+ }finally{Date.now=original}
+});
+
+test('five total solo starts and a separate five paired PvP starts, with no queue-cancel charge',async()=>{
+ const {d,a,b}=await setup(),original=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-21T12:00:00');
+  await assert.rejects(command(d,a,'solo-start',{game:'omok',level:99}));assert.equal(E.dailyUsage(d,a).solo,0);
+  const games=['blocks','number','spider','omok','blocks'];
+  for(const game of games){await command(d,a,'solo-start',{game,level:1});const s=d.solos[a];await command(d,a,'solo-action',{game,roundId:s.g.roundId,action:'finish'})}
+  assert.equal(E.dailyUsage(d,a).solo,5);await assert.rejects(command(d,a,'solo-start',{game:'number'}));
+  assert.equal(E.dailyUsage(d,a).pvp,0);
+  await command(d,a,'pvp-join',{game:'omok'});assert.equal(E.dailyUsage(d,a).pvp,0);
+  await command(d,a,'pvp-cancel');assert.equal(E.dailyUsage(d,a).pvp,0);
+  for(let i=0;i<5;i++){
+   const game=i%2?'blocks':'omok';await command(d,a,'pvp-join',{game});assert.equal(E.dailyUsage(d,a).pvp,i);
+   await command(d,b,'pvp-join',{game});assert(E.pvpActiveMatch(d.pvp,a));assert.equal(E.dailyUsage(d,a).pvp,i+1);assert.equal(E.dailyUsage(d,b).pvp,i+1);
+   await command(d,a,'pvp-leave');maintain(d);
+  }
+  await assert.rejects(command(d,a,'pvp-join',{game:'omok'}));await assert.rejects(command(d,b,'pvp-join',{game:'blocks'}));
+  assert.equal(E.dailyUsage(d,a).solo,5);assert.equal(E.dailyUsage(d,b).solo,0);
+  assert.equal(E.coinBalance(d,b),150);
+  const own=project(d,a).state.dailyUsage;assert.deepEqual(Object.keys(own),[a]);assert.equal(own[a].pvp,5);
+  // Snapshot persistence preserves counters; midnight KST resets both.
+  const restored=normalizeState(JSON.parse(JSON.stringify(d)));assert.equal(E.dailyUsage(restored,a).pvp,5);
+  Date.now=()=>kst('2026-12-22T00:00:00');
+  assert.equal(E.dailyUsage(restored,a).pvp,0);assert.equal(E.dailyUsage(restored,a).solo,0);
+  await command(restored,a,'solo-start',{game:'number'});assert.equal(E.dailyUsage(restored,a).solo,1);
+  await command(restored,a,'pvp-join',{game:'omok'});await command(restored,b,'pvp-join',{game:'omok'});assert.equal(E.dailyUsage(restored,a).pvp,1);
+ }finally{Date.now=original}
+});
+
+test('attendance grants exactly 10 per Korean day on button command, survives reconnect, resets at midnight',async()=>{
+ let {d,a,b}=await setup();const original=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-21T23:59:59');assert.equal(E.coinBalance(d,a),0);
+  await command(d,a,'attendance');assert.equal(E.coinBalance(d,a),10);assert(E.dailyUsage(d,a).attended);
+  await assert.rejects(command(d,a,'attendance'));assert.equal(E.coinBalance(d,a),10);assert.equal(E.dailyUsage(d,b).attended,false);assert.equal(E.coinBalance(d,b),0);
+  d=normalizeState(JSON.parse(JSON.stringify(d)));await assert.rejects(command(d,a,'attendance'));
+  Date.now=()=>kst('2026-12-22T00:00:00');assert.equal(E.dailyUsage(d,a).attended,false);
+  await command(d,a,'attendance');assert.equal(E.coinBalance(d,a),20);assert(E.dailyUsage(d,a).attended);
+  await command(d,b,'attendance');assert.equal(E.coinBalance(d,b),10);
+ }finally{Date.now=original}
+});
+
+test('2048 tile bonus adds 50 once per completed number round; existing score rewards unchanged',async()=>{
+ const game=E.MINI_GAMES.find(g=>g.id==='number');
+ assert.equal(E.gameMaxReward(game),160);
+ assert.equal(E.calculateGameReward('number',{score:10000,highest:1024}),110);
+ assert.equal(E.calculateGameReward('number',{score:3000,highest:2048}),60);
+ assert.equal(E.calculateGameReward('number',{score:10000,highest:4096}),160);
+ assert.equal(E.calculateGameReward('blocks',{lines:100}),110);
+ const {d,a}=await setup();
+ await command(d,a,'solo-start',{game:'number'});const g=d.solos[a].g;
+ // Seed a near-goal server board, then perform the real merge through the same service command.
+ g.board=Array.from({length:5},()=>Array(5).fill(0));g.board[0][0]=1024;g.board[0][1]=1024;g.highest=1024;g.score=10000;
+ await command(d,a,'solo-action',{game:'number',roundId:g.roundId,action:'left'});
+ assert.equal(g.highest,2048);assert.equal(E.coinBalance(d,a),0);
+ await command(d,a,'solo-action',{game:'number',roundId:g.roundId,action:'finish'});
+ assert.equal(g.settlement.coins,160);assert.equal(g.settlement.bonusCoins,50);assert.equal(E.coinBalance(d,a),160);
+ assert.equal(d.miniGameResults.at(-1).highest,2048);assert.equal(d.miniGameResults.at(-1).bonusCoins,50);
+ await command(d,a,'solo-action',{game:'number',roundId:g.roundId,action:'finish'});assert.equal(E.coinBalance(d,a),160);
+ await command(d,a,'solo-start',{game:'number'});const second=d.solos[a].g;
+ await command(d,a,'solo-action',{game:'number',roundId:second.roundId,action:'finish',highest:2048,score:10000});
+ assert.equal(second.settlement.bonusCoins,0);assert.equal(second.settlement.coins,0);assert.equal(E.coinBalance(d,a),160);
+});

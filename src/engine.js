@@ -25,12 +25,65 @@ function compatiblePositions(a,b){a=normalizePosition(a);b=normalizePosition(b);
 // is bounded by half the group and by the number outside either largest
 // restricted side. Every priority member is universally compatible.
 const maxPositionPairs=(n,t,b)=>Math.max(0,Math.min(Math.floor(n/2),n-Math.max(t,b)));
+// General maximum matching for the rare case where two candidates are
+// already in an active room together. The position-only shortcut below
+// remains in use for ordinary pools. Edmonds' blossom search handles cycles.
+function graphMatching(graph){
+ const n=graph.length,match=new Int32Array(n).fill(-1),parent=new Int32Array(n),base=new Int32Array(n),used=new Uint8Array(n),flower=new Uint8Array(n);
+ function ancestor(a,b){const seen=new Uint8Array(n);while(true){a=base[a];seen[a]=1;if(match[a]<0)break;a=parent[match[a]]}while(true){b=base[b];if(seen[b])return b;b=parent[match[b]]}}
+ function mark(v,b,child){while(base[v]!==b){flower[base[v]]=flower[base[match[v]]]=1;parent[v]=child;child=match[v];v=parent[match[v]]}}
+ function augment(root){
+  used.fill(0);parent.fill(-1);for(let i=0;i<n;i++)base[i]=i;
+  const queue=[root];used[root]=1;
+  for(let head=0;head<queue.length;head++){
+   const v=queue[head];
+   for(const u of graph[v]){
+    if(base[v]===base[u]||match[v]===u)continue;
+    if(u===root||match[u]>=0&&parent[match[u]]>=0){
+     const b=ancestor(v,u);flower.fill(0);mark(v,b,u);mark(u,b,v);
+     for(let i=0;i<n;i++)if(flower[base[i]]){base[i]=b;if(!used[i]){used[i]=1;queue.push(i)}}
+    }else if(parent[u]<0){
+     parent[u]=v;
+     if(match[u]<0){let x=u;while(x>=0){const p=parent[x],next=p<0?-1:match[p];match[x]=p;if(p>=0)match[p]=x;x=next}return true}
+     const m=match[u];used[m]=1;queue.push(m)
+    }
+   }
+  }
+  return false
+ }
+ for(let i=0;i<n;i++)if(match[i]<0)augment(i);
+ return [...match]
+}
+function activePairExclusions(d,pool){
+ const byId=new Map(pool.map((p,i)=>[p.id,i])),blocked=pool.map(()=>new Set());
+ for(const r of d.rooms||[]){if(r.ended)continue;const a=byId.get(r.pair[0]),b=byId.get(r.pair[1]);if(a!==undefined&&b!==undefined){blocked[a].add(b);blocked[b].add(a)}}
+ return blocked
+}
+function positionPairsWithExclusions(pool,blocked){
+ const n=pool.length,graph=pool.map((a,i)=>pool.flatMap((b,j)=>i!==j&&!blocked[i].has(j)&&compatiblePositions(a.p,b.p)?[j]:[]));
+ const initial=graphMatching(graph),size=initial.filter(x=>x>=0).length/2,k=n-2*size;
+ if(!size)return [];
+ const pairs=match=>match.slice(0,n).flatMap((j,i)=>j>i&&j<n?[[pool[i].id,pool[j].id]]:[]);
+ if(!k||!pool.some(p=>priorityPosition(p.p)))return pairs(initial);
+ // A perfect matching with k dummy members leaves exactly k originals
+ // unmatched. Permit as few dummies as possible to connect to priority
+ // members, maximizing matched TM/BM without reducing total matches.
+ let lo=0,hi=k,best=initial;
+ while(lo<=hi){
+  const allowed=Math.floor((lo+hi)/2),g=graph.map(row=>row.slice());
+  for(let j=0;j<k;j++){const dummy=n+j,row=[];for(let i=0;i<n;i++)if(j<allowed||!priorityPosition(pool[i].p)){row.push(i);g[i].push(dummy)}g.push(row)}
+  const candidate=graphMatching(g);
+  if(candidate.every(x=>x>=0)){best=candidate;hi=allowed-1}else lo=allowed+1
+ }
+ return pairs(best)
+}
 function positionPairs(d,ids,random=Math.random){
  let pool=ids.map(id=>({id,p:normalizePosition(user(d,id)?.position)})).filter(x=>x.p),pairs=[];
  for(let i=pool.length-1;i>0;i--){let j=Math.floor(random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]]}
  // Random order within each priority tier; do not delay or disturb an
  // existing connection to wait for a possible future priority member.
  pool.sort((a,b)=>Number(priorityPosition(b.p))-Number(priorityPosition(a.p)));
+ const blocked=activePairExclusions(d,pool);if(blocked.some(x=>x.size))return positionPairsWithExclusions(pool,blocked);
  while(pool.length>=2){
   const n=pool.length,t=pool.filter(x=>x.p==='T').length,b=pool.filter(x=>x.p==='B').length,pri=pool.filter(x=>priorityPosition(x.p)).length;
   const goal=maxPositionPairs(n,t,b),priorityGoal=Math.min(pri,2*goal);
@@ -50,16 +103,18 @@ function positionPairs(d,ids,random=Math.random){
  return pairs
 }
 
-function canQueue(d,id,w=matchWindow(),t=Date.now(),keepReserved=false){let u=user(d,id),r=active(d,id);return !!(w.phase!=='closed'&&u?.status==='approved'&&!u.demoBot&&normalizePosition(u.position)&&!pendingPriority(d,id)&&saturdayEligible(d,id,t)&&(!r||((w.phase==='pre'||keepReserved)&&r.expires<w.end)))}
+function roomMatchSlot(r){if(Number.isFinite(r.matchSlot))return r.matchSlot;const w=matchWindow(r.started);return r.kind==='priority'&&w.phase==='pre'?w.slot:Math.floor((r.started+9*H)/DAY)*DAY-9*H}
+function activeInSlot(d,id,slot){return activeRooms(d,id).find(r=>roomMatchSlot(r)===slot)}
+function canQueue(d,id,w=matchWindow(),t=Date.now()){let u=user(d,id);return !!(w.phase!=='closed'&&u?.status==='approved'&&!u.demoBot&&normalizePosition(u.position)&&!pendingPriority(d,id)&&saturdayEligible(d,id,t)&&!activeInSlot(d,id,w.slot))}
 function processMatching(d,t=Date.now()){
  let w=matchWindow(t),changed=false;
  if(w.phase==='closed'||d.queueSlot!==w.slot){if(d.queue.length||d.queueSlot!=null||d.queueBatchPending){d.queue=[];d.queueSlot=null;d.queueBatchPending=false;changed=true}return changed}
- let valid=[...new Set(d.queue)].filter(id=>canQueue(d,id,w,t,true));if(valid.length!==d.queue.length){d.queue=valid;changed=true}
+ let valid=[...new Set(d.queue)].filter(id=>canQueue(d,id,w,t));if(valid.length!==d.queue.length){d.queue=valid;changed=true}
  if(w.phase!=='live')return changed;
  // Start the full 24-hour timer when the server actually connects the two members.
  let scheduled=!!d.queueBatchPending,start=t;
  if(d.queueBatchPending){d.queueBatchPending=false;changed=true}
- let groups=new Map();for(let id of d.queue){if(active(d,id))continue;let key=isSaturday(d,t)?satAnswer(d,id,t):'all';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(id)}
+ let groups=new Map();for(let id of d.queue){if(activeInSlot(d,id,w.slot))continue;let key=isSaturday(d,t)?satAnswer(d,id,t):'all';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(id)}
  for(const group of groups.values())for(const [a,b] of positionPairs(d,group)){let room=createRoom(d,a,b,'random',start);room.matchMode=scheduled?'scheduled':'live';room.matchSlot=w.slot;changed=true}
  return changed
 }
@@ -67,6 +122,7 @@ function enqueueMatch(d,id,t=Date.now()){let w=matchWindow(t);if(!canQueue(d,id,
 
 const user=(d,id)=>d.users.find(u=>u.id===id);
 const active=(d,id)=>d.rooms.find(r=>!r.ended&&r.pair.includes(id));
+const activeRooms=(d,id)=>d.rooms.filter(r=>!r.ended&&r.pair.includes(id));
 const opposite=(r,id)=>r.pair.find(x=>x!==id);
 const coinFmt=n=>String(n);
 const PVP_TARGET=30,PVP_REWARD=30,PVP_HEARTBEAT=5000,PVP_TIMEOUT=90000;
@@ -112,7 +168,7 @@ const BLOCK_SHAPES=[
 
 const NUMBER_SIZE=5;
 const NUMBER_DIRECTIONS=['left','up','down','right'];
-const SPIDER_COLUMNS=10,SPIDER_SETS=8,SPIDER_SUITS=['♠','♥','♣','♦'],SPIDER_RANKS=['','A','2','3','4','5','6','7','8','9','10','J','Q','K'];
+const SPIDER_COLUMNS=10,SPIDER_SETS=8,SPIDER_DECK_VERSION=2,SPIDER_SUITS=['♠','♥','♣','♦'],SPIDER_RANKS=['','A','2','3','4','5','6','7','8','9','10','J','Q','K'];
 const OMOK_SIZE=15,OMOK_DIRS=[[0,1],[1,0],[1,1],[1,-1]];
 const findFont=key=>PERSONAL_FONTS.find(f=>f.key===key);
 const hexOK=x=>typeof x==='string'&&/^#[0-9a-f]{6}$/i.test(x);
@@ -120,7 +176,7 @@ const colorRGB=x=>[1,3,5].map(i=>parseInt(x.slice(i,i+2),16));
 const rgbHex=rgb=>'#'+rgb.map(x=>Math.max(0,Math.min(255,Math.round(x))).toString(16).padStart(2,'0')).join('');
 function endRoom(d,r,at,reason){if(r.ended)return;refundPendingChatTickets(d,r);r.ended=at;r.endReason=reason;/* An ending room does not cancel a valid reservation for the next midnight. */}
 function clean(d,t=now(d)){let changed=false;for(const r of d.rooms){if(!r.ended&&t>=r.expires){endRoom(d,r,r.expires,'시간 종료');changed=true}if(r.ended&&t>=r.ended+12*H&&!r.purged){r.messages=[];r.purged=true;changed=true}}return changed}
-function createRoom(d,a,b,kind='random',t=now(d)){let r={id:uid(),kind,pair:[a,b],started:t,expires:t+24*H,extended:false,extend:[],extensionRequest:null,reveal:{requester:null,accepted:false},identityChecks:{},ended:null,messages:[],purged:false,aliases:{[a]:user(d,a).alias,[b]:user(d,b).alias},nicks:{[a]:user(d,a).nick,[b]:user(d,b).nick}};if(isSaturday(d,t)&&satAnswer(d,a,t)!==null){r.saturday={date:nextSaturdayDate(d,t),questionId:d.saturdayQuestion.id,choice:satAnswer(d,a,t)};r.messages.push({system:true,text:'토요일 질문에 같은 답변을 선택해 연결된 대화입니다.',time:t})}if(kind==='designated')r.messages.push({system:true,text:'매칭 상대 지정권으로 연결된 대화입니다.',time:t});if(kind==='priority')r.messages.push({system:true,text:'마스터 우선 매칭으로 연결된 대화입니다.',time:t});if(b==='bot')r.messages.push({from:b,text:'안녕하세요! 편하게 이야기 나눠요.',time:t});d.rooms.push(r);d.queue=d.queue.filter(id=>id!==a&&id!==b);return r}
+function createRoom(d,a,b,kind='random',t=now(d)){let r={id:uid(),kind,pair:[a,b],started:t,expires:t+24*H,extended:false,extend:[],extensionRequest:null,reveal:{requester:null,accepted:false},identityChecks:{},ended:null,messages:[],purged:false,aliases:{[a]:user(d,a).alias,[b]:user(d,b).alias},nicks:{[a]:user(d,a).nick,[b]:user(d,b).nick}};if(isSaturday(d,t)&&satAnswer(d,a,t)!==null){r.saturday={date:nextSaturdayDate(d,t),questionId:d.saturdayQuestion.id,choice:satAnswer(d,a,t)};r.messages.push({system:true,text:'토요일 질문에 같은 답변을 선택해 연결된 대화입니다.',time:t})}if(kind==='designated')r.messages.push({system:true,text:'매칭 상대 지정권으로 연결된 대화입니다.',time:t});if(kind==='priority')r.messages.push({system:true,text:'마스터 우선 매칭으로 연결된 대화입니다.',time:t});if(b==='bot')r.messages.push({from:b,text:'안녕하세요! 편하게 이야기 나눠요.',time:t});r.matchSlot=roomMatchSlot(r);d.rooms.push(r);if(d.queueSlot==null||d.queueSlot===r.matchSlot)d.queue=d.queue.filter(id=>id!==a&&id!==b);return r}
 function peerName(r,id){const peer=opposite(r,id);return hasIdentityAccess(r,id)?r.nicks[peer]:r.aliases[peer]||'익명 상대'}
 function hasIdentityAccess(r,id){return !!(r?.reveal?.accepted||r?.identityChecks?.[id]?.status==='accepted')}
 function identityRequest(r,id){const q=r?.identityChecks?.[id];return q?.status==='pending'?q:null}
@@ -140,10 +196,10 @@ function totalGifts(d,id){return Object.keys(GIFT_TYPES).reduce((sum,type)=>sum+
 function pendingPriority(d,id){return (d.priorityRequests||[]).find(x=>x.userId===id&&x.status==='pending')}
 function giftChange(d,id,type,delta,action){let bag=d.gifts[id]||(d.gifts[id]={});bag[type]=countGift(d,id,type)+delta;d.giftLogs.unshift({id:uid(),userId:id,nick:user(d,id)?.nick||'탈퇴 회원',type,delta,action,time:now(d)})}
 function grantGift(d,t,type,qty){if(t.status!=='approved'||t.demoBot||!GIFT_TYPES[type]||!Number.isInteger(qty)||qty<1||qty>99)return false;giftChange(d,t.id,type,qty,'지급');return true}
-function selectionStatus(d,x,allowPriority,requesterId){if(active(d,x.id))return '대화 진행 중';if(!allowPriority&&pendingPriority(d,x.id))return '우선 매칭 대기';if(requesterId&&!compatiblePositions(user(d,requesterId)?.position,x.position))return '포지션 불일치';if(requesterId&&isSaturday(d)){if(!saturdayEligible(d,x.id)||!saturdayEligible(d,requesterId))return '질문 미응답';if(!sameSaturdayAnswer(d,requesterId,x.id))return '답변 불일치'}return ''}
+function selectionStatus(d,x,allowPriority,requesterId){if(requesterId&&activeRooms(d,requesterId).some(r=>r.pair.includes(x.id)))return '이미 연결된 상대';if(!allowPriority&&pendingPriority(d,x.id))return '우선 매칭 대기';if(requesterId&&!compatiblePositions(user(d,requesterId)?.position,x.position))return '포지션 불일치';if(requesterId&&isSaturday(d)){if(!saturdayEligible(d,x.id)||!saturdayEligible(d,requesterId))return '질문 미응답';if(!sameSaturdayAnswer(d,requesterId,x.id))return '답변 불일치'}return ''}
 function canUseDesignated(d,u){return u?.status==='approved'&&!!normalizePosition(u.position)&&!active(d,u.id)&&!pendingPriority(d,u.id)&&countGift(d,u.id,'designated')>0&&open(d)&&saturdayEligible(d,u.id)}
 function approvedOthers(d,id){return d.users.filter(x=>x.id!==id&&x.status==='approved'&&!x.demoBot)}
-function validPriority(d,requestId,targetId){let q=d.priorityRequests.find(x=>x.id===requestId&&x.status==='pending'),u=q&&user(d,q.userId),t=user(d,targetId);return u&&t&&u.id!==t.id&&!u.demoBot&&!t.demoBot&&u.status==='approved'&&t.status==='approved'&&!active(d,u.id)&&!active(d,t.id)&&compatiblePositions(u.position,t.position)&&sameSaturdayAnswer(d,u.id,t.id)?{q,u,t}:null}
+function validPriority(d,requestId,targetId){let q=d.priorityRequests.find(x=>x.id===requestId&&x.status==='pending'),u=q&&user(d,q.userId),t=user(d,targetId);return u&&t&&u.id!==t.id&&!u.demoBot&&!t.demoBot&&u.status==='approved'&&t.status==='approved'&&!active(d,u.id)&&compatiblePositions(u.position,t.position)&&sameSaturdayAnswer(d,u.id,t.id)?{q,u,t}:null}
 function isSaturday(d,t=now(d)){let k=new Date(t+9*H),day=k.getUTCDay(),hour=k.getUTCHours();return (day===5&&hour>=21)||(day===6&&hour<21)}
 function nextSaturdayDate(d,t=now(d)){return new Date(t+((6-dayIdx(t)+7)%7)*DAY+9*H).toISOString().slice(0,10)}
 function saturdayKey(d,t=now(d)){return d.saturdayQuestion?`${nextSaturdayDate(d,t)}|${d.saturdayQuestion.id}`:null}
@@ -182,13 +238,17 @@ function numberCoordinates(line,direction){let coords=[];for(let k=0;k<NUMBER_SI
 function numberCanMove(board){for(let r=0;r<NUMBER_SIZE;r++)for(let c=0;c<NUMBER_SIZE;c++){let x=board[r][c];if(!x||c+1<NUMBER_SIZE&&x===board[r][c+1]&&Number.isSafeInteger(x*2)||r+1<NUMBER_SIZE&&x===board[r+1][c]&&Number.isSafeInteger(x*2))return true}return false}
 function numberSpawn(g,initial=false){let empty=[];for(let r=0;r<NUMBER_SIZE;r++)for(let c=0;c<NUMBER_SIZE;c++)if(!g.board[r][c])empty.push([r,c]);if(!empty.length)return false;let [r,c]=empty[Math.floor(Math.random()*empty.length)],value=initial?2:g.moves%7===0?8:Math.random()<.88?2:4;g.board[r][c]=value;g.spawned=r*NUMBER_SIZE+c;g.highest=Math.max(g.highest,value);return true}
 function applyNumberMove(g,direction){if(!NUMBER_DIRECTIONS.includes(direction))return false;let next=Array.from({length:NUMBER_SIZE},()=>Array(NUMBER_SIZE).fill(0)),score=0,mergedCells=[];for(let line=0;line<NUMBER_SIZE;line++){let coords=numberCoordinates(line,direction),result=mergeNumberLine(coords.map(([r,c])=>g.board[r][c]));score+=result.gain;for(let k=0;k<coords.length;k++){let [r,c]=coords[k];next[r][c]=result.values[k];if(result.merged.includes(k))mergedCells.push(r*NUMBER_SIZE+c)}}let changed=next.some((row,r)=>row.some((v,c)=>v!==g.board[r][c]));if(!changed)return false;g.board=next;g.moves++;g.mergedCells=mergedCells;g.merges=mergedCells.length;g.lastGain=score+Math.max(0,g.merges-1)*20;g.score+=g.lastGain;g.highest=Math.max(g.highest,...next.flat());g.spawned=null;numberSpawn(g);return true}
-function newSpiderState(owner,difficulty=1){return {ownerId:owner,roundId:uid(),difficulty:[1,2,4].includes(difficulty)?difficulty:1,columns:Array.from({length:SPIDER_COLUMNS},()=>[]),stock:[],completed:[],moves:0,status:'ready',selection:null,hint:null,undo:[],message:'',settlement:null,reason:''}}
-function spiderDeck(difficulty){let suits=difficulty===1?[0]:difficulty===2?[0,1]:[0,1,2,3],deck=[];for(let i=0;i<SPIDER_SETS;i++)for(let rank=1;rank<=13;rank++)deck.push({id:i*13+rank,suit:suits[i%suits.length],rank,up:false});for(let i=deck.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[deck[i],deck[j]]=[deck[j],deck[i]]}return deck}
-function spiderInitialize(g){let deck=spiderDeck(g.difficulty);for(let c=0;c<SPIDER_COLUMNS;c++){for(let i=0;i<(c<4?6:5);i++)g.columns[c].push(deck.pop());g.columns[c].at(-1).up=true}g.stock=deck;g.status='playing';return g}
-function spiderRun(col,index){if(!Number.isInteger(index)||index<0||index>=col.length||!col[index].up)return false;for(let i=index+1;i<col.length;i++)if(!col[i].up||col[i].suit!==col[i-1].suit||col[i].rank!==col[i-1].rank-1)return false;return true}
-function spiderCanMove(g,from,index,to){if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||from>=SPIDER_COLUMNS||to<0||to>=SPIDER_COLUMNS||from===to)return false;let src=g.columns[from],dest=g.columns[to];if(!spiderRun(src,index))return false;return !dest.length||!!dest.at(-1).up&&dest.at(-1).rank===src[index].rank+1}
+function newSpiderState(owner,difficulty=1){return {ownerId:owner,roundId:uid(),deckVersion:SPIDER_DECK_VERSION,difficulty:[1,2,4].includes(difficulty)?difficulty:1,columns:Array.from({length:SPIDER_COLUMNS},()=>[]),stock:[],completed:[],moves:0,status:'ready',selection:null,hint:null,undo:[],message:'',settlement:null,reason:''}}
+// Two ordinary 52-card decks in every new difficulty: exactly two of
+// each (suit, rank). Legacy rounds are not reshuffled or lost on deployment.
+function spiderDeck(){let deck=[];for(let copy=0;copy<2;copy++)for(let suit=0;suit<4;suit++)for(let rank=1;rank<=13;rank++)deck.push({id:copy*52+suit*13+rank,suit,rank,up:false});for(let i=deck.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[deck[i],deck[j]]=[deck[j],deck[i]]}return deck}
+function spiderInitialize(g){let deck=spiderDeck(),visible=g.difficulty===1?3:1;g.deckVersion=SPIDER_DECK_VERSION;for(let c=0;c<SPIDER_COLUMNS;c++){for(let i=0;i<(c<4?6:5);i++)g.columns[c].push(deck.pop());for(let i=Math.max(0,g.columns[c].length-visible);i<g.columns[c].length;i++)g.columns[c][i].up=true}g.stock=deck;g.status='playing';return g}
+function spiderRequiresSuit(g){return g?.deckVersion!==SPIDER_DECK_VERSION||g.difficulty===4}
+function spiderRequiresTargetSuit(g){return g?.deckVersion===SPIDER_DECK_VERSION&&g.difficulty===4}
+function spiderRun(col,index,g){if(!Number.isInteger(index)||index<0||index>=col.length||!col[index].up)return false;const sameSuit=spiderRequiresSuit(g);for(let i=index+1;i<col.length;i++)if(!col[i].up||(sameSuit&&col[i].suit!==col[i-1].suit)||col[i].rank!==col[i-1].rank-1)return false;return true}
+function spiderCanMove(g,from,index,to){if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||from>=SPIDER_COLUMNS||to<0||to>=SPIDER_COLUMNS||from===to)return false;let src=g.columns[from],dest=g.columns[to];if(!spiderRun(src,index,g))return false;return !dest.length||!!dest.at(-1).up&&dest.at(-1).rank===src[index].rank+1&&(!spiderRequiresTargetSuit(g)||dest.at(-1).suit===src[index].suit)}
 function spiderReveal(col){if(col.length)col.at(-1).up=true}
-function spiderCollect(g){let found=0;for(let col of g.columns){while(col.length>=13){let i=col.length-13;if(col[i].rank!==13||!spiderRun(col,i))break;let suit=col[i].suit;col.splice(i,13);g.completed.push(suit);spiderReveal(col);found++}}return found}
+function spiderCollect(g){let found=0;for(let col of g.columns){while(col.length>=13){let i=col.length-13;if(col[i].rank!==13||!spiderRun(col,i,g))break;let suit=col.slice(i).every(card=>card.suit===col[i].suit)?col[i].suit:-1;col.splice(i,13);g.completed.push(suit);spiderReveal(col);found++}}return found}
 function spiderWon(g){return g.completed.length===SPIDER_SETS&&g.stock.length===0&&g.columns.every(c=>!c.length)}
 function spiderSnapshot(g){return {columns:structuredClone(g.columns),stock:structuredClone(g.stock),completed:g.completed.slice(),moves:g.moves}}
 function spiderRemember(g){g.undo.push(spiderSnapshot(g));if(g.undo.length>200)g.undo.shift()}
@@ -196,7 +256,7 @@ function spiderAfterAction(g){g.moves++;g.selection=null;g.hint=null;let n=spide
 function applySpiderMove(g,from,index,to){if(!spiderCanMove(g,from,index,to))return false;spiderRemember(g);g.columns[to].push(...g.columns[from].splice(index));spiderReveal(g.columns[from]);spiderAfterAction(g);return true}
 function applySpiderDeal(g){if(g.stock.length<SPIDER_COLUMNS)return false;spiderRemember(g);for(let i=0;i<SPIDER_COLUMNS;i++){let card=g.stock.pop();card.up=true;g.columns[i].push(card)}spiderAfterAction(g);return true}
 function applySpiderUndo(g){let s=g.undo.pop();if(!s)return false;Object.assign(g,s);g.selection=null;g.hint=null;g.message='이전 상태로 돌렸어요.';return true}
-function findSpiderHint(g){let best=null;for(let from=0;from<SPIDER_COLUMNS;from++){let src=g.columns[from];for(let index=0;index<src.length;index++){if(!spiderRun(src,index))continue;for(let to=0;to<SPIDER_COLUMNS;to++){if(!spiderCanMove(g,from,index,to))continue;let dest=g.columns[to],same=dest.length&&dest.at(-1).suit===src[index].suit;if(!dest.length&&index===0)continue;let score=(same?12:dest.length?2:0)+(index>0&&!src[index-1].up?25:0)+(src.length-index);if(!best||score>best.score)best={from,index,to,score}}}}return best}
+function findSpiderHint(g){let best=null;for(let from=0;from<SPIDER_COLUMNS;from++){let src=g.columns[from];for(let index=0;index<src.length;index++){if(!spiderRun(src,index,g))continue;for(let to=0;to<SPIDER_COLUMNS;to++){if(!spiderCanMove(g,from,index,to))continue;let dest=g.columns[to],same=dest.length&&dest.at(-1).suit===src[index].suit;if(!dest.length&&index===0)continue;let score=(dest.length?(spiderRequiresSuit(g)?same?12:2:12):0)+(index>0&&!src[index-1].up?25:0)+(src.length-index);if(!best||score>best.score)best={from,index,to,score}}}}return best}
 function newOmokState(owner,difficulty=1){return {ownerId:owner,roundId:uid(),difficulty:[1,2,4].includes(difficulty)?difficulty:1,board:Array.from({length:OMOK_SIZE},()=>Array(OMOK_SIZE).fill(0)),moves:[],turn:1,status:'ready',winner:null,winningLine:[],settlement:null,reason:''}}
 function omokIn(r,c){return Number.isInteger(r)&&Number.isInteger(c)&&r>=0&&c>=0&&r<OMOK_SIZE&&c<OMOK_SIZE}
 function omokLineWin(board,r,c,side){if(!omokIn(r,c)||board[r][c]!==side)return [];for(let [dr,dc] of OMOK_DIRS){let line=[[r,c]];for(let sign of [-1,1])for(let n=1;n<OMOK_SIZE;n++){let rr=r+dr*n*sign,cc=c+dc*n*sign;if(!omokIn(rr,cc)||board[rr][cc]!==side)break;line.push([rr,cc])}if(line.length>=5)return line}return []}
@@ -204,7 +264,143 @@ function omokCandidates(board){let marked=new Set(),hasStone=false;for(let r=0;r
 function omokPotential(board,r,c,side){let score=0,wins=0,openThrees=0,winning=false,opponent=3-side;for(let [dr,dc] of OMOK_DIRS){let line=[];for(let k=-4;k<=4;k++){let rr=r+dr*k,cc=c+dc*k;line.push(k===0?side:omokIn(rr,cc)?board[rr][cc]:-1)}let l=4,h=4;while(l>0&&line[l-1]===side)l--;while(h<8&&line[h+1]===side)h++;let len=h-l+1,ends=Number(l>0&&line[l-1]===0)+Number(h<8&&line[h+1]===0);if(len>=5){winning=true;continue}let shape=0;if(len===4)shape=ends===2?42000:ends===1?6500:0;else if(len===3){shape=ends===2?1800:ends===1?250:0;if(ends===2)openThrees++}else if(len===2)shape=ends===2?90:ends===1?20:0;else shape=ends*4;let nextWins=new Set(),bestWindow=0;for(let i=0;i<=4;i++){let count=0,empty=-1,blocked=false;for(let j=i;j<i+5;j++){let v=line[j];if(v===opponent||v===-1){blocked=true;break}if(v===side)count++;else empty=j}if(blocked)continue;if(count===4)nextWins.add(empty);bestWindow=Math.max(bestWindow,[0,2,24,180,1900][count]||0)}wins+=nextWins.size;score+=shape+bestWindow}if(winning)return {score:100000000,win:true,threats:0};score+=wins*7000+(wins>=2?65000:0)+(openThrees>=2?4200:0);return {score,win:false,threats:wins}}
 function omokRank(board,side){return omokCandidates(board).map(p=>{let own=omokPotential(board,p.r,p.c,side),opp=omokPotential(board,p.r,p.c,3-side);let center=14-Math.abs(p.r-7)-Math.abs(p.c-7);return {...p,own,opp,score:own.score+opp.score*.92+center*1.2}}).sort((a,b)=>b.score-a.score)}
 function omokWithStone(board,p,side,fn){board[p.r][p.c]=side;try{return fn()}finally{board[p.r][p.c]=0}}
-function omokChooseAI(board,difficulty=1){let rank=omokRank(board,2);if(!rank.length)return null;let direct=rank.find(p=>p.own.win);if(direct)return direct;let blocks=rank.filter(p=>p.opp.win);if(difficulty===1){if(blocks.length&&Math.random()<.62)return blocks[0];let easy=rank.filter(p=>!p.opp.win).slice(0,12);if(!easy.length)return rank[0];if(Math.random()<.4)return easy[0];return easy[Math.floor(Math.random()*easy.length)]}if(blocks.length)return blocks[0];if(difficulty===2)return rank[0];let best=rank[0],bestValue=-Infinity;for(let p of rank.slice(0,9)){let value=omokWithStone(board,p,2,()=>{let replies=omokRank(board,1);if(!replies.length)return 0;if(replies.some(q=>q.own.win))return -1000000000;let whiteThreatCount=replies.filter(q=>q.opp.win).length;if(whiteThreatCount>=2)return 100000000+p.score;if(whiteThreatCount===1){let forced=replies.find(q=>q.opp.win);replies=[forced]}else replies=replies.slice(0,4);let worst=Infinity;for(let q of replies){let v=omokWithStone(board,q,1,()=>{let next=omokRank(board,2);if(!next.length)return 0;if(next.some(x=>x.own.win))return 100000000;if(next.filter(x=>x.opp.win).length>=2)return -100000000;let a=next.reduce((max,x)=>Math.max(max,x.own.score),0),b=next.reduce((max,x)=>Math.max(max,x.opp.score),0);return a-b*1.12});worst=Math.min(worst,v)}return worst});value+=Math.min(p.score,100000)*.42;if(value>bestValue){bestValue=value;best=p}}return best}
+// Hard AI: directional lookup cache, incremental move/undo evaluation, and a
+// bounded tactical negamax search. Easy/normal keep their original behavior.
+const HARD_PAD=23,HARD_STEP=[1,HARD_PAD,HARD_PAD+1,HARD_PAD-1],HARD_WIN=1_000_000_000,HARD_CENTER=16;
+const HARD_MASKS=[31,62,124,248,496],HARD_BITS=new Uint8Array(512);
+for(let i=1;i<512;i++)HARD_BITS[i]=HARD_BITS[i>>1]+(i&1);
+// Bit-packed line results, plus one so zero is an uninitialized cache entry.
+const HARD_PATTERN_CACHE=new Int32Array(1<<18);
+function hardPattern(own,blocked){
+ const key=(own<<9)|blocked,prev=HARD_PATTERN_CACHE[key];if(prev)return prev-1;
+ let wins=0,threes=0,best=0,develop=0,threeGaps=0;
+ for(const mask of HARD_MASKS){
+  if(blocked&mask)continue;
+  const n=HARD_BITS[own&mask],gaps=mask&~own;
+  if(n===5){const v=1<<20;HARD_PATTERN_CACHE[key]=v+1;return v}
+  if(n===4)wins|=gaps;
+  if(n===3)threeGaps|=gaps;
+  best=Math.max(best,n);develop+=n*n;
+ }
+ // A gapped or consecutive three is open only when a legal continuation
+ // creates a four with TWO distinct winning locations.
+ if(!wins&&threeGaps){
+  for(let bits=threeGaps;bits;bits&=bits-1){
+   const filled=own|(bits&-bits);let endpoints=0;
+   for(const mask of HARD_MASKS)if(!(blocked&mask)&&HARD_BITS[filled&mask]===4)endpoints|=mask&~filled;
+   if(HARD_BITS[endpoints]>=2){threes=1;break}
+  }
+ }
+ const base=[0,2,34,240,900][best]+develop;
+ const v=base+(threes<<16)+(HARD_BITS[wins]<<17);
+ HARD_PATTERN_CACHE[key]=v+1;return v
+}
+function hardOmok(board,random=Math.random){
+ const grid=new Uint8Array(HARD_PAD*HARD_PAD).fill(3),cells=[],playable=new Uint8Array(grid.length),coords=new Int16Array(grid.length*2),central=new Int16Array(grid.length);
+ const lines=[null,new Int32Array(grid.length*4),new Int32Array(grid.length*4)],scores=[null,new Int32Array(grid.length),new Int32Array(grid.length)];
+ let stones=0;
+ for(let r=0;r<15;r++)for(let c=0;c<15;c++){const i=(r+4)*HARD_PAD+c+4;grid[i]=board[r][c];playable[i]=1;cells.push(i);coords[i*2]=r;coords[i*2+1]=c;central[i]=14-Math.abs(r-7)-Math.abs(c-7);if(grid[i])stones++}
+ const result=i=>({r:coords[i*2],c:coords[i*2+1]});
+ function line(i,d){
+  let a=HARD_CENTER,b=HARD_CENTER,wall=0;
+  const step=HARD_STEP[d];
+  for(let k=-4;k<=4;k++){if(!k)continue;const bit=1<<(k+4),x=grid[i+k*step];if(x===1)a|=bit;else if(x===2)b|=bit;else if(x===3)wall|=bit}
+  lines[1][i*4+d]=hardPattern(a,(b&~HARD_CENTER)|wall);
+  lines[2][i*4+d]=hardPattern(b,(a&~HARD_CENTER)|wall);
+ }
+ function total(i){
+  if(grid[i]){scores[1][i]=scores[2][i]=0;return}
+  for(let side=1;side<=2;side++){
+   let wins=0,threes=0,base=0,won=false;
+   for(let d=0;d<4;d++){const v=lines[side][i*4+d];won||=!!(v&(1<<20));wins+=(v>>17)&7;threes+=(v>>16)&1;base+=v&65535}
+   scores[side][i]=won?10_000_000:wins>=2?800_000+base:wins&&threes?125_000+base:wins?18_000+base:threes>=2?65_000+base:threes?4800+base:base+central[i]*3;
+  }
+ }
+ for(const i of cells)if(!grid[i]){for(let d=0;d<4;d++)line(i,d);total(i)}
+ function move(i,side){
+  grid[i]=side;
+  // Only lines through the changed square can be affected.
+  for(let d=0;d<4;d++){
+   const step=HARD_STEP[d];
+   for(let k=-4;k<=4;k++){if(!k)continue;const j=i+k*step;if(playable[j]&&!grid[j]){line(j,d);total(j)}}
+   if(!side)line(i,d)
+  }
+  total(i)
+ }
+ // Randomize only close alternatives, never an unavoidable block or win.
+ // The bias is chosen afresh each move and the threats control whether the
+ // search is in attacking or defensive mode.
+ const bias=.93+random()*.18;
+ function analyze(side,width){
+  const own=scores[side],opp=scores[3-side];let direct=-1,blocks=0,block=-1,fork=-1,topOwn=0,topOpp=0,nextOwn=0,nextOpp=0,tops=[];
+  for(const i of cells){
+   if(grid[i])continue;
+   const a=own[i],b=opp[i];
+   if(a>=10_000_000)direct=i;
+   if(b>=10_000_000){blocks++;block=i}
+   if(a>=800_000&&(fork<0||a>own[fork]))fork=i;
+   if(a>topOwn){nextOwn=topOwn;topOwn=a}else if(a>nextOwn)nextOwn=a;
+   if(b>topOpp){nextOpp=topOpp;topOpp=b}else if(b>nextOpp)nextOpp=b;
+   if(width){
+    let value=a+b*(side===2?bias:1.02)+central[i]*3;
+    if(tops.length<width||value>tops.at(-1).value){let at=tops.findIndex(p=>value>p.value);if(at<0)at=tops.length;tops.splice(at,0,{i,value});if(tops.length>width)tops.pop()}
+   }
+  }
+  return {direct,blocks,block,fork,tops,score:topOwn+nextOwn*.18-topOpp-nextOpp*.18}
+ }
+ let nodes=0;const NODE_LIMIT=260;
+ function search(side,depth,alpha,beta,ply,extra=2){
+  nodes++;
+  const width=depth>0?(ply===1?5:ply===2?4:3):0,q=analyze(side,width);
+  if(q.direct>=0)return HARD_WIN-ply;
+  if(q.blocks>1)return -HARD_WIN+ply+1;
+  if(!q.blocks&&q.fork>=0)return HARD_WIN-ply-2;
+  // Extend a forced reply beyond the nominal depth, but bound CPU work.
+  if(nodes>=NODE_LIMIT||depth<=0&&(!q.blocks||extra<=0))return q.score;
+  const candidates=q.blocks?[{i:q.block}]:q.tops;if(!candidates.length)return 0;
+  let best=-Infinity;
+  for(const p of candidates){
+   move(p.i,side);let value=-search(3-side,depth-1,-beta,-alpha,ply+1,depth<=0?extra-1:extra);move(p.i,0);
+   best=Math.max(best,value);alpha=Math.max(alpha,value);if(alpha>=beta||nodes>=NODE_LIMIT)break
+  }
+  return best
+ }
+ const root=analyze(2,8);
+ if(root.direct>=0)return result(root.direct);
+ if(root.blocks)return result(root.block);
+ if(root.fork>=0)return result(root.fork);
+ if(!root.tops.length)return null;
+ if(stones<=1){
+  // Multiple equally strong adjacent openings; avoid a fixed opening move.
+  const best=root.tops[0].value,openings=root.tops.filter(p=>p.value>=best-24);
+  return result(openings[Math.min(openings.length-1,Math.floor(random()*openings.length))].i)
+ }
+ let best=-Infinity,choices=[];
+ // First do a short search across ALL root candidates; then deepen the best
+ // few, so a node cap never skips the initial evaluation of a root move.
+ const shallow=[];
+ for(const p of root.tops){
+  move(p.i,2);const v=-search(1,1,-Infinity,Infinity,1);move(p.i,0);
+  shallow.push({...p,v:v+Math.min(p.value,15000)*.035})
+ }
+ shallow.sort((a,b)=>b.v-a.v);
+ if(shallow[0].v>HARD_WIN/2)return result(shallow[0].i);
+ nodes=0;
+ for(const p of shallow.slice(0,5)){
+  if(nodes>=NODE_LIMIT)break;
+  move(p.i,2);const v=-search(1,3,-Infinity,Infinity,1);move(p.i,0);
+  const value=v+Math.min(p.value,15000)*.035;
+  // Give each fully evaluated move a score; a partial search at the cap
+  // cannot displace a previously completed, stronger alternative.
+  if(nodes>=NODE_LIMIT&&choices.length)break;
+  choices.push({i:p.i,value});best=Math.max(best,value)
+ }
+ if(!choices.length)return result(shallow[0].i);
+ const near=best>HARD_WIN/2||best<-HARD_WIN/2?0:Math.min(55,Math.max(5,Math.abs(best)*.018));
+ const safe=choices.filter(p=>p.value>=best-near);
+ return result(safe[Math.min(safe.length-1,Math.floor(random()*safe.length))].i)
+}
+function omokChooseAI(board,difficulty=1,random=Math.random){if(difficulty===4)return hardOmok(board,random);let rank=omokRank(board,2);if(!rank.length)return null;let direct=rank.find(p=>p.own.win);if(direct)return direct;let blocks=rank.filter(p=>p.opp.win);if(difficulty===1){if(blocks.length&&random()<.62)return blocks[0];let easy=rank.filter(p=>!p.opp.win).slice(0,12);if(!easy.length)return rank[0];if(random()<.4)return easy[0];return easy[Math.floor(random()*easy.length)]}if(blocks.length)return blocks[0];return rank[0]}
 function applyOmokStone(g,r,c,side){if(g.status!=='playing'||g.turn!==side||!omokIn(r,c)||g.board[r][c]!==0)return false;g.board[r][c]=side;g.moves.push({r,c,side});let line=omokLineWin(g.board,r,c,side);if(line.length){g.winner=side;g.winningLine=line;g.turn=0}else if(g.moves.length===OMOK_SIZE*OMOK_SIZE){g.winner=0;g.turn=0}else g.turn=3-side;return true}
 function pvpEligible(d,id){let u=user(d,id);return !!(u&&u.status==='approved'&&!u.demoBot)}
 function pvpActiveMatch(s,id){return s.matches.find(m=>m.status==='playing'&&m.players.includes(id))||null}
@@ -223,4 +419,4 @@ function initial(){return {version:1,clockOffset:0,dayMode:'real',users:[],rooms
 function settleMiniGameReward(d,userId,gameId,roundId,result){let u=user(d,userId),g=MINI_GAMES.find(x=>x.id===gameId);if(!u||u.demoBot||u.status!=='approved'||!g||typeof roundId!=='string'||!roundId.trim()||roundId.length>128)return {ok:false,reason:'invalid'};let coins=calculateGameReward(gameId,result);if(coins===null)return {ok:false,reason:'invalid_result'};if(d.miniGameResults.some(x=>x.userId===userId&&x.gameId===gameId&&x.roundId===roundId))return {ok:false,reason:'already_paid'};let bonusCoins=tileBonusReward(g.reward,result),value=g.reward.metric==='win'?result.won:result[g.reward.metric],detail=g.name+(g.reward.difficultyRewards?' · '+g.reward.difficultyRewards.find(x=>x[0]===result.difficulty)[1]:'')+' · '+(g.reward.metric==='win'?(value?'승리':'미승리'):coinFmt(value)+g.reward.unit)+(bonusCoins?' · 2048 타일 달성 +'+bonusCoins+'코인':'');if(coins&&!coinChange(d,userId,coins,'미니게임 보상',detail))return {ok:false,reason:'wallet_error'};d.miniGameResults.push({id:uid(),userId,gameId,roundId,metric:g.reward.metric,value,coins,...(g.reward.difficultyRewards?{difficulty:result.difficulty}:{}),...(g.reward.tileBonus?{highest:result.highest??0,bonusCoins}:{}),finishedAt:now(d)});return {ok:true,coins,balance:coinBalance(d,userId),...(g.reward.tileBonus?{bonusCoins}: {})}}
 function pvpSettle(d,m){if(m.status!=='finished'||m.settled)return false;let changed=false;for(let id of m.players){if(!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id))continue;let won=m.winner===id,coins=won?PVP_REWARD:0;if(coins&&!coinChange(d,id,coins,'미니게임 보상',MINI_GAMES.find(x=>x.id===m.game).name+' · 유저 대결 승리'))continue;d.miniGameResults.push({id:uid(),userId:id,gameId:m.game,roundId:m.id,mode:'pvp',metric:'win',value:won,coins,finishedAt:now(d)});changed=true}m.settled=m.players.every(id=>!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id));return changed||m.settled}
 
-export {POSITIONS,normalizePosition,priorityPosition,compatiblePositions,positionPairs,H,uid,now,dayIdx,open,matchWindow,nextMatchBoundary,canQueue,processMatching,enqueueMatch,DAILY_GAME_LIMIT,ATTENDANCE_REWARD,kstDate,dailyUsage,consumeDaily,claimAttendance,user,active,opposite,GIFT_TYPES,DEFAULT_COIN_PRICES,DEFAULT_THEME,THEME_ROLES,PERSONAL_FONTS,DIFFICULTY_REWARDS,MINI_GAMES,BLOCK_COLS,BLOCK_ROWS,BLOCK_SHAPE_VERSION,NUMBER_SIZE,SPIDER_COLUMNS,OMOK_SIZE,PVP_TARGET,PVP_REWARD,PVP_TIMEOUT,initial,settleMiniGameReward,pvpSettle,endRoom,clean,createRoom,peerName,hasIdentityAccess,identityRequest,pendingExtension,canRequestIdentity,canRequestExtension,refundChatTicket,refundPendingChatTickets,requestIdentity,acceptReveal,declineIdentity,extendRoom,declineExtension,addNote,countGift,totalGifts,pendingPriority,giftChange,grantGift,selectionStatus,canUseDesignated,approvedOthers,validPriority,isSaturday,nextSaturdayDate,saturdayKey,saturdayAnswers,satAnswer,saturdayEligible,sameSaturdayAnswer,getPersonalTheme,luminance,contrastRatio,themeError,gameMaxReward,calculateGameReward,coinBalance,coinChange,coinPrice,emptyBlockRow,newBlockState,blockRandom,blockBag,blockBounds,blockFits,placeBlockKind,spawnBlock,holdBlock,shiftBlock,rotateBlock,blockDropDistance,clearBlockRows,lockBlock,blockGravity,newNumberState,mergeNumberLine,numberCoordinates,numberCanMove,numberSpawn,applyNumberMove,newSpiderState,spiderDeck,spiderInitialize,spiderRun,spiderCanMove,spiderReveal,spiderCollect,spiderWon,spiderSnapshot,spiderRemember,spiderAfterAction,applySpiderMove,applySpiderDeal,applySpiderUndo,findSpiderHint,newOmokState,omokIn,omokLineWin,omokCandidates,omokPotential,omokRank,omokWithStone,omokChooseAI,applyOmokStone,pvpEligible,pvpActiveMatch,pvpOther,pvpFinish,newPvpMatch,pvpPruneQueue,pvpJoinState,pvpLeaveState,pvpDecideBlocks,pvpAdvanceBlocks,pvpApplyBlock,pvpApplyOmok,pvpTouch};
+export {POSITIONS,normalizePosition,priorityPosition,compatiblePositions,positionPairs,H,uid,now,dayIdx,open,matchWindow,nextMatchBoundary,canQueue,roomMatchSlot,activeInSlot,processMatching,enqueueMatch,DAILY_GAME_LIMIT,ATTENDANCE_REWARD,kstDate,dailyUsage,consumeDaily,claimAttendance,user,active,activeRooms,opposite,GIFT_TYPES,DEFAULT_COIN_PRICES,DEFAULT_THEME,THEME_ROLES,PERSONAL_FONTS,DIFFICULTY_REWARDS,MINI_GAMES,BLOCK_COLS,BLOCK_ROWS,BLOCK_SHAPE_VERSION,NUMBER_SIZE,SPIDER_COLUMNS,OMOK_SIZE,PVP_TARGET,PVP_REWARD,PVP_TIMEOUT,initial,settleMiniGameReward,pvpSettle,endRoom,clean,createRoom,peerName,hasIdentityAccess,identityRequest,pendingExtension,canRequestIdentity,canRequestExtension,refundChatTicket,refundPendingChatTickets,requestIdentity,acceptReveal,declineIdentity,extendRoom,declineExtension,addNote,countGift,totalGifts,pendingPriority,giftChange,grantGift,selectionStatus,canUseDesignated,approvedOthers,validPriority,isSaturday,nextSaturdayDate,saturdayKey,saturdayAnswers,satAnswer,saturdayEligible,sameSaturdayAnswer,getPersonalTheme,luminance,contrastRatio,themeError,gameMaxReward,calculateGameReward,coinBalance,coinChange,coinPrice,emptyBlockRow,newBlockState,blockRandom,blockBag,blockBounds,blockFits,placeBlockKind,spawnBlock,holdBlock,shiftBlock,rotateBlock,blockDropDistance,clearBlockRows,lockBlock,blockGravity,newNumberState,mergeNumberLine,numberCoordinates,numberCanMove,numberSpawn,applyNumberMove,newSpiderState,spiderDeck,spiderInitialize,spiderRun,spiderCanMove,spiderReveal,spiderCollect,spiderWon,spiderSnapshot,spiderRemember,spiderAfterAction,applySpiderMove,applySpiderDeal,applySpiderUndo,findSpiderHint,newOmokState,omokIn,omokLineWin,omokCandidates,omokPotential,omokRank,omokWithStone,omokChooseAI,applyOmokStone,pvpEligible,pvpActiveMatch,pvpOther,pvpFinish,newPvpMatch,pvpPruneQueue,pvpJoinState,pvpLeaveState,pvpDecideBlocks,pvpAdvanceBlocks,pvpApplyBlock,pvpApplyOmok,pvpTouch};

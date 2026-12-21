@@ -117,3 +117,122 @@ test('position inputs, profile correction notice, and incompatible picker states
  other.position='tm';assert.equal(selectionStatus(d,other,false,'a'),'');
  `);
 });
+
+test('active chat shows a compact countdown and accessible toggle menu, preserving ticket confirmation actions',async()=>{
+ const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ a(`let fixture=initial(),me={id:'a',nick:'회원A',alias:'연어',status:'approved',position:'T'},peer={id:'b',nick:'회원B',alias:'🐟',status:'approved',position:'B'};
+ fixture.users=[me,peer];fixture.gifts.a={extend:1,identity:2};
+ const room=createRoom(fixture,'a','b');room.messages.push({from:'b',text:'안녕하세요',time:Date.now()});
+ let html=chatMember(fixture,me);
+ assert(html.includes('남은 시간'));assert(html.includes('id="countdown"'));
+ assert(!html.includes('종료 예정'));assert(!html.includes('chat-dates'));assert(!html.includes('time-meter'));assert(!html.includes('chat-ticket-counts'));
+ assert(html.includes('aria-expanded="false"'));assert(html.includes('id="chat-menu-panel"'));
+ assert(html.includes('role="group" aria-label="대화 기능" hidden'));
+ assert(html.includes('data-action="extend"'));assert(html.includes('data-action="reveal"'));assert(html.includes('data-action="leave"'));
+ assert(html.includes('보유 연장권 1개'));assert(html.includes('보유 티켓 2개'));
+ const originalGet=document.getElementById;
+ const panel={hidden:true},toggle={dataset:{roomId:room.id,action:'chat-menu-toggle'},attr:{},setAttribute(k,v){this.attr[k]=v},focus(){this.focused=true}};
+ document.getElementById=id=>id==='chat-menu-panel'?panel:id==='chat-menu-toggle'?toggle:originalGet(id);
+ toggleChatMenu(toggle);assert.equal(chatMenuRoomId,room.id);assert.equal(panel.hidden,false);assert.equal(toggle.attr['aria-expanded'],'true');
+ html=chatMember(fixture,me);assert(html.includes('aria-expanded="true"'));assert(!html.includes('role="group" aria-label="대화 기능" hidden'));
+ // Hide on repeat, outside click, and Escape.
+ toggleChatMenu(toggle);assert.equal(panel.hidden,true);
+ toggleChatMenu(toggle);
+ handlers.click[0]({target:{closest:()=>null}});assert.equal(panel.hidden,true);assert.equal(chatMenuRoomId,null);
+ toggleChatMenu(toggle);for(const f of handlers.keydown)f({key:'Escape',preventDefault(){}});assert.equal(panel.hidden,true);assert(toggle.focused);
+ // Incoming consent is still visible without opening the menu.
+ room.extensionRequest={requester:'b',status:'pending',reserved:true};
+ room.identityChecks.b={requester:'b',status:'pending',reserved:true};
+ html=chatMember(fixture,me);assert(html.includes('class="chat-requests"'));assert(html.includes('data-action="extend-accept"'));assert(html.includes('data-action="extend-decline"'));assert(html.includes('data-action="reveal-accept"'));assert(html.includes('data-action="reveal-decline"'));
+ assert(html.includes('동의하시겠습니까?'));
+ fixture.gifts.a={extend:0,identity:0};html=chatMember(fixture,me);assert.match(html,/data-action="extend" disabled/);assert.match(html,/data-action="reveal" disabled/);
+ document.getElementById=originalGet;
+ `);
+});
+
+test('active chat uses flex viewport layout and old mobile message-height cap is removed',()=>{
+ const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ assert(html.includes('.chat-shell>.main{flex:1 1 0;height:auto;min-height:0;'));
+ assert(html.includes('.chat-shell .topbar,.chat-shell .side{display:none}'));
+ assert(html.includes('.chat-shell .chat-page .chat-messages{flex:1 1 0;min-height:0;max-height:none;'));
+ assert(html.includes('.chat-shell .mobile-nav{display:none}'));
+ assert(html.includes('(pointer:coarse) and (max-width:1400px)'));
+ assert(html.includes('.chat-shell .chat-messages .msg{flex-direction:row;'));
+ assert(html.includes('padding:6px 9px;gap:3px'));
+ assert(html.includes('height:var(--chat-viewport-height,100dvh)'));
+ assert(html.includes('calc(5px + var(--safe-bottom))'));
+ assert(html.includes('.chat-shell .chat-back.btn{display:flex;'));
+ assert(!html.includes('100dvh - 370px'));
+});
+
+test('multiple rooms have independent messages, drafts and visible switch controls',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`let fixture=initial(),me={id:'a',nick:'회원A',alias:'연어',status:'approved',position:'M'},first={id:'b',nick:'회원B',alias:'별빛',status:'approved',position:'M'},second={id:'c',nick:'회원C',alias:'달빛',status:'approved',position:'M'};
+ fixture.users=[me,first,second];
+ let oldRoom=createRoom(fixture,'a','b');oldRoom.messages.push({from:'b',text:'첫번째방만',time:Date.now()});
+ liveApply({id:'a',state:structuredClone(fixture),revision:1},true);assert.equal(selectedChatId,oldRoom.id);
+ chatDrafts.set(oldRoom.id,'첫번째 임시 메시지');
+ let newRoom=createRoom(fixture,'c','a','priority');newRoom.messages.push({from:'c',text:'두번째방만',time:Date.now()});
+ liveApply({id:'a',state:structuredClone(fixture),revision:2},true);
+ assert.equal(selectedChatId,oldRoom.id);assert(app.innerHTML.includes('첫번째방만'));assert(!app.innerHTML.includes('두번째방만'));
+ assert(app.innerHTML.includes('대화방 전환, 2개'));assert(app.innerHTML.includes('홈으로 돌아가기 (대화 유지)'));
+ assert(app.innerHTML.includes('첫번째 임시 메시지'));assert(app.innerHTML.includes('class="meta msg-time"'));
+ chatRoomList(fixture,me);let list=document.getElementById('modal-root').innerHTML;assert(list.includes('별빛')&&list.includes('달빛'));
+ switchChatRoom(fixture,me,newRoom.id);assert.equal(selectedChatId,newRoom.id);assert(app.innerHTML.includes('두번째방만'));assert(!app.innerHTML.includes('첫번째방만'));assert(!app.innerHTML.includes('첫번째 임시 메시지'));
+ chatDrafts.set(newRoom.id,'두번째 임시 메시지');
+ switchChatRoom(fixture,me,oldRoom.id);assert(app.innerHTML.includes('첫번째 임시 메시지'));assert(!app.innerHTML.includes('두번째 임시 메시지'));
+ oldRoom.ended=Date.now();liveApply({id:'a',state:structuredClone(fixture),revision:3},true);assert.equal(selectedChatId,newRoom.id);assert(app.innerHTML.includes('두번째 임시 메시지'));assert(!app.innerHTML.includes('대화방 전환, 2개'));
+ `);
+});
+
+test('home keeps next-day matching available while previous extended rooms continue',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`let d=initial(),u={id:'a',nick:'A',alias:'연어',status:'approved',position:'M'},v={id:'b',nick:'B',alias:'별',status:'approved',position:'M'};d.users=[u,v];
+ d.clockOffset=Date.parse('2026-12-18T08:00:00+09:00')-Date.now();let r=createRoom(d,'a','b');r.extended=true;r.expires=r.started+48*H;
+ d.clockOffset=Date.parse('2026-12-18T08:30:00+09:00')-Date.now();assert(!matchHero(d,u).includes('실시간 매칭 신청'));
+ d.clockOffset=Date.parse('2026-12-18T21:10:00+09:00')-Date.now();assert(matchHero(d,u).includes('질문 등록 대기'));
+ d.clockOffset=Date.parse('2026-12-19T21:10:00+09:00')-Date.now();assert(matchHero(d,u).includes('자정 매칭 사전 신청'));assert(matchHero(d,u).includes('대화방 입장'));
+ `);
+});
+
+test('chat menu opens the current peer bio without name or account details, and refuses expired rooms',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`let d=initial(),me={id:'a',nick:'가입자A',alias:'연어',status:'approved',position:'M'},b={id:'b',nick:'비밀가입명B',alias:'익명별빛',status:'approved',position:'BM'},c={id:'c',nick:'비밀가입명C',alias:'익명달빛',status:'approved',position:'T'};d.users=[me,b,c];
+ let r=createRoom(d,'a','b'),second=createRoom(d,'a','c','priority');r.peerProfile={relationship:'있음',position:'BM',appeal:'<b>첫방의 소개</b>',nick:'비밀가입명B',password:'숨긴 비번'};second.peerProfile={relationship:'없음',position:'T',appeal:'두번째방의 소개'};
+ selectedChatId=r.id;let html=chatMember(d,me);
+ assert(html.includes('상대 프로필 보기'));assert(html.includes('data-action="chat-peer-profile"'));assert(!html.includes('첫방의 소개'));
+ showPeerProfile(d,me);let popup=document.getElementById('modal-root').innerHTML;
+ assert(popup.includes('상대 프로필'));assert(popup.includes('애인 유무'));assert(popup.includes('있음'));assert(popup.includes('BM'));assert(popup.includes('&lt;b&gt;첫방의 소개&lt;/b&gt;'));
+ for(const secret of ['비밀가입명B','익명별빛','숨긴 비번','두번째방의 소개'])assert(!popup.includes(secret));
+ closeModal();selectedChatId=second.id;showPeerProfile(d,me);popup=document.getElementById('modal-root').innerHTML;assert(popup.includes('두번째방의 소개'));assert(!popup.includes('첫방의 소개'));
+ closeModal();second.expires=now(d)-1;showPeerProfile(d,me);assert.equal(document.getElementById('modal-root').innerHTML,'');
+ delete r.peerProfile;selectedChatId=r.id;assert.match(chatMember(d,me),/data-action="chat-peer-profile" disabled/);
+ `);
+});
+
+test('Spider interface describes new levels and displays mixed-suit completions correctly',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`let d=initial(),u={id:'a',nick:'A',alias:'연어',status:'approved',position:'M'};d.users=[u];spiderSession=newSpiderState('a',1);
+ let html=spiderGameScreen(d,u);assert(html.includes('무늬 무관 · 3장 공개'));assert(html.includes('무늬 무관 · 1장 공개'));assert(!html.includes('1무늬'));assert(!html.includes('2무늬'));
+ spiderSession.status='playing';spiderSession.completed=[-1];html=spiderGameScreen(d,u);assert(html.includes('>✓</i>'));assert(html.includes('무늬와 상관없이 K부터 A까지'));assert(!html.includes('>undefined</i>'));
+ spiderSession.difficulty=4;html=spiderGameScreen(d,u);assert(html.includes('내려놓는 카드도 같은 무늬여야'));
+ let source=[{rank:5,suit:1,up:true},{rank:4,suit:2,up:true}];assert(!spiderRun(source,0,spiderSession));spiderSession.difficulty=2;assert(spiderRun(source,0,spiderSession));
+ `);
+});
+
+
+test('Spider entry and replay display all rules before consuming a daily play',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`let d=initial(),u={id:'a',nick:'A',alias:'연어',status:'approved',position:'M'};d.users=[u];spiderSession=newSpiderState('a',1);page='spidergame';
+ let html=spiderGameScreen(d,u);
+ assert(html.includes('난이도 선택'));assert(html.includes('104장'));assert(html.includes('8세트 완성 시 승리'));
+ for(const rule of ['무늬 무관 · 3장 공개','무늬 무관 · 1장 공개','같은 무늬만 · 1장 공개','내림차순 카드 묶음은 무늬와 상관없이 이동','내림차순 묶음과 내려놓는 카드 모두 같은 무늬','무늬와 상관없이 K~A 세트 인정','같은 무늬 K~A만 세트 인정','빈 열이 있어도 새 카드 10장','20코인','30코인','50코인'])assert(html.includes(rule),rule);
+ assert.equal((html.match(/data-action="spider-difficulty"/g)||[]).length,3);
+ assert(html.includes('data-level="1" aria-pressed="true"'));assert(html.includes('data-action="spider-start"'));assert(!html.includes('id="spider-table"'));
+ const before=JSON.stringify(spiderSession);spiderSetDifficulty(4);assert.equal(spiderSession.status,'ready');assert.equal(spiderSession.difficulty,4);assert.equal(JSON.stringify({...spiderSession,difficulty:1}),before);
+ html=spiderGameScreen(d,u);assert(html.includes('data-level="4" aria-pressed="true"'));assert(html.includes('data-level="1" aria-pressed="false"'));
+ spiderSession.status='finished';spiderSession.won=true;spiderSession.settlement={ok:true,coins:50};spiderSession.reason='모든 세트 완성';spiderSession.completed=Array(8).fill(0);
+ html=spiderGameScreen(d,u);assert(html.includes('승리!'));assert(html.includes('다시 플레이'));assert(html.includes('난이도별 규칙'));assert(!html.includes('id="spider-table"'));
+ spiderSession.status='paused';html=spiderGameScreen(d,u);assert(html.includes('계속하기'));assert(!html.includes('난이도별 규칙'));
+ `);
+});

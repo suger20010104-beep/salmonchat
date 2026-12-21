@@ -55,13 +55,15 @@ test('D1 reload preserves real authentication, attendance coins, tickets, and ac
   const repo=new D1Store(db);await repo.load();let s=freshState();const env={MASTER_NICK:'master'};
   const a=await authCommand(s,'signup',{nick:'연어1',password:'test-pass-1',relationship:'없음',position:'M',appeal:'hello'},env,'ip1');
   const b=await authCommand(s,'signup',{nick:'연어2',password:'test-pass-2',relationship:'없음',position:'M',appeal:'hello'},env,'ip2');
-  for(const [x,alias] of [[a,'새우'],[b,'고래']])await command(s,'master','alias',{id:x.id,alias,approve:true});
+  const c=await authCommand(s,'signup',{nick:'연어3',password:'test-pass-3',relationship:'없음',position:'M',appeal:'hello'},env,'ip3');
+  for(const [x,alias] of [[a,'새우'],[b,'고래'],[c,'달빛']])await command(s,'master','alias',{id:x.id,alias,approve:true});
   await command(s,a.id,'attendance');await command(s,'master','grant',{member:a.id,type:'extend',quantity:1});
   const old=Date.now;Date.now=()=>Date.parse('2026-12-17T15:00:00Z');try{
    await command(s,a.id,'match');await command(s,b.id,'match');const r=s.rooms[0];
    await command(s,a.id,'message',{roomId:r.id,message:'🐟 연어채팅'});
+   await command(s,'master','grant',{member:c.id,type:'designated',quantity:1});await command(s,c.id,'designate',{id:a.id});const r2=s.rooms[1];await command(s,a.id,'message',{roomId:r2.id,message:'두 번째 방'});
    await repo.save(s);
-   let other=await new D1Store(db).load();assert.equal(authenticate(other,await digest(a.token)),a.id);assert.equal(other.coins[a.id],10);assert.equal(other.gifts[a.id].extend,1);assert.equal(other.rooms[0].messages[0].text,'🐟 연어채팅');
+   let other=await new D1Store(db).load();assert.equal(authenticate(other,await digest(a.token)),a.id);assert.equal(other.coins[a.id],10);assert.equal(other.gifts[a.id].extend,1);assert.equal(other.rooms[0].messages[0].text,'🐟 연어채팅');assert.equal(other.rooms.length,2);assert.equal(other.rooms[1].id,r2.id);assert(other.rooms[1].messages.some(x=>x.text==='두 번째 방'));assert(other.rooms.every(x=>!x.ended&&x.pair.includes(a.id)));
    const logged=await authCommand(other,'login',{nick:'연어1',password:'test-pass-1'},env,'new-device');assert.equal(logged.id,a.id);
   }finally{Date.now=old}
  }finally{db.close()}

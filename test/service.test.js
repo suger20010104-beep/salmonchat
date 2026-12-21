@@ -111,15 +111,40 @@ test('Friday evening question and next-day reservations while prior chat expires
   Date.now=()=>kst('2026-12-20T00:00:00');maintain(d);assert.equal(d.rooms.filter(r=>!r.ended).length,2);assert(d.rooms.filter(r=>!r.ended).every(r=>!r.saturday));
  }finally{Date.now=original}
 });
-test('accepting a chat extension cancels the upcoming reservation for both participants',async()=>{
- let {d,a,b}=await setup();const original=Date.now;
+test('daily slots overlap even with extended chats; Friday, Saturday and Sunday room timers remain independent',async()=>{
+ let {d,a,b}=await setup(),c=await extraMember(d,20),e=await extraMember(d,21),f=await extraMember(d,22),original=Date.now;
  try{
-  Date.now=()=>kst('2026-12-18T00:00:00');await command(d,a,'match');await command(d,b,'match');let room=E.active(d,a);
+  Date.now=()=>kst('2026-12-18T08:00:00');await command(d,a,'match');await command(d,b,'match');const friday=E.active(d,a);
   await command(d,'master','question',{text:'질문?',options:['A','B','C']});
-  Date.now=()=>kst('2026-12-18T21:00:00');for(const id of [a,b]){await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0});await command(d,id,'match')}
-  assert.equal(d.queue.length,2);await command(d,'master','grant',{member:a,type:'extend',quantity:1});await command(d,a,'extend-request',{roomId:room.id});await command(d,b,'extend-accept',{roomId:room.id});maintain(d);
-  assert(room.extended);assert.equal(d.queue.length,0);await assert.rejects(command(d,a,'match'));
-  Date.now=()=>kst('2026-12-19T00:00:00');maintain(d);assert.equal(d.rooms.length,1);assert.equal(E.active(d,a),room);
+  Date.now=()=>kst('2026-12-18T21:00:00');
+  for(const [id,choice] of [[a,0],[c,0],[b,1],[e,1]]){await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice});await command(d,id,'match')}
+  await command(d,'master','grant',{member:a,type:'extend',quantity:1});await command(d,a,'extend-request',{roomId:friday.id});await command(d,b,'extend-accept',{roomId:friday.id});maintain(d);
+  assert(friday.extended);assert.equal(d.queue.length,4);
+  Date.now=()=>kst('2026-12-19T00:00:05');maintain(d);const saturday=E.activeInSlot(d,a,kst('2026-12-19T00:00:00'));
+  assert(saturday.pair.includes(c));assert.equal(E.activeRooms(d,a).length,2);assert.equal(friday.ended,null);
+  assert.equal(saturday.expires,saturday.started+24*E.H);assert.equal(saturday.saturday.choice,0);
+  await assert.rejects(command(d,a,'match')); // same slot already active
+  await command(d,a,'message',{roomId:friday.id,message:'금요일 방 계속'});await command(d,a,'message',{roomId:saturday.id,message:'토요일 새 방'});
+  Date.now=()=>kst('2026-12-19T21:00:00');await command(d,a,'match');await command(d,f,'match');assert.equal(d.queue.length,2);
+  Date.now=()=>kst('2026-12-20T00:00:00');maintain(d);const sunday=E.activeInSlot(d,a,kst('2026-12-20T00:00:00'));
+  assert(sunday.pair.includes(f));assert.equal(E.activeRooms(d,a).length,3);assert.equal(friday.ended,null);assert.equal(saturday.ended,null);
+  assert.equal(sunday.saturday,undefined);assert.equal(sunday.expires,sunday.started+24*E.H);
+  await command(d,a,'message',{roomId:sunday.id,message:'일요일 새 방'});await assert.rejects(command(d,a,'match'));
+  Date.now=()=>saturday.expires;maintain(d);assert.equal(saturday.ended,saturday.expires);assert.equal(E.activeRooms(d,a).length,2);
+  Date.now=()=>friday.expires;maintain(d);assert.equal(friday.ended,friday.expires);assert.equal(E.activeRooms(d,a).length,1);
+  assert.equal(E.active(d,a).id,sunday.id);await command(d,a,'message',{roomId:sunday.id,message:'일요일 대화 계속'});
+ }finally{Date.now=original}
+});
+test('ordinary unextended Friday chat does not delay a Saturday connection to a third member',async()=>{
+ let {d,a,b}=await setup(),c=await extraMember(d,23),original=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-18T06:00:00');await command(d,a,'match');await command(d,b,'match');const friday=E.active(d,a);
+  await command(d,'master','question',{text:'질문?',options:['A','B','C']});
+  Date.now=()=>kst('2026-12-19T00:15:00');
+  for(const id of [a,c])await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0});
+  let waiting=await command(d,a,'match');assert.equal(waiting.goto,undefined);assert(d.queue.includes(a));
+  await command(d,c,'match');const saturday=E.activeInSlot(d,a,kst('2026-12-19T00:00:00'));
+  assert(saturday.pair.includes(c));assert.equal(friday.ended,null);assert(!friday.extended);assert.equal(E.activeRooms(d,a).length,2);
  }finally{Date.now=original}
 });
 test('pre-registration blocks instant designation; priority remains a master-only immediate exception',async()=>{
@@ -160,7 +185,7 @@ test('Sunday chats keep their own exact deadline on Monday and Tuesday, not the 
  }finally{Date.now=original}
 });
 
-test('full 24 hours for a delayed midnight batch; next reservation waits until the old room ends',async()=>{
+test('full 24 hours for a delayed midnight batch; same active pair waits until it can connect without a duplicate',async()=>{
  const {d,a,b}=await setup(),original=Date.now;
  try{
   Date.now=()=>kst('2026-12-17T21:00:00');await command(d,a,'match');await command(d,b,'match');
@@ -259,5 +284,121 @@ test('four-character passwords and single-character/emoji nicknames work across 
  for(const [account,nick,password] of [[a,'연','4822'],[b,'👩🏽‍🚀','4682']]){
    const login=await authCommand(restored,'login',{nick,password},env,'fresh-device-'+account.id);
    assert.equal(login.id,account.id)
+ }
+});
+
+test('designated and priority items can add rooms for busy targets only; all chat operations are room-scoped',async()=>{
+ let {d,a,b}=await setup(),c=await extraMember(d,1),e=await extraMember(d,2),f=await extraMember(d,3),old=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-18T01:00:00');
+  await command(d,a,'match');await command(d,b,'match');
+  let original=E.active(d,a);
+  await command(d,'master','grant',{member:c,type:'designated',quantity:2});
+  await command(d,'master','grant',{member:c,type:'priority',quantity:1});
+  assert(project(d,c).state.users.find(x=>x.id===a).busy);
+  await command(d,c,'designate',{id:a});
+  let added=E.active(d,c);
+  assert.notEqual(added.id,original.id);assert.equal(E.activeRooms(d,a).length,2);assert.equal(original.ended,null);
+  assert.equal(E.countGift(d,c,'designated'),1);
+  // Only a free requester can initiate new item matches, and failed uses do not charge.
+  await assert.rejects(command(d,c,'designate',{id:b}));await assert.rejects(command(d,c,'priority'));
+  assert.equal(E.countGift(d,c,'designated'),1);assert.equal(E.countGift(d,c,'priority'),1);
+  await command(d,'master','grant',{member:e,type:'priority',quantity:1});await command(d,e,'priority');
+  let req=E.pendingPriority(d,e);await command(d,'master','priority-pair',{request:req.id,id:a});
+  let priority=E.active(d,e);
+  assert.equal(E.activeRooms(d,a).length,3);assert.equal(priority.kind,'priority');assert.equal(original.ended,null);assert.equal(added.ended,null);
+  assert.equal(E.countGift(d,e,'priority'),0);assert(!E.pendingPriority(d,e));
+  // Ordinary random matching cannot add a room for an already connected member.
+  await assert.rejects(command(d,a,'match'));await command(d,f,'match');assert(!E.active(d,f));
+  // Only room participants can send or operate tickets, even if they already have another active room.
+  await command(d,a,'message',{roomId:original.id,message:'방 하나'});
+  await command(d,a,'message',{roomId:added.id,message:'방 둘'});
+  assert(!project(d,b).state.rooms.some(r=>r.id===added.id));
+  assert(!project(d,c).state.rooms.some(r=>r.id===original.id));
+  await assert.rejects(command(d,b,'message',{roomId:added.id,message:'wrong room'}));
+  assert(!original.messages.some(m=>m.text==='방 둘'));assert(added.messages.some(m=>m.text==='방 둘'));
+  await command(d,'master','grant',{member:a,type:'identity',quantity:1});
+  await command(d,a,'identity-request',{roomId:added.id});
+  await assert.rejects(command(d,b,'identity-accept',{roomId:added.id}));
+  await command(d,c,'identity-accept',{roomId:added.id});
+  assert(E.hasIdentityAccess(added,a));assert(!E.hasIdentityAccess(original,a));assert(!E.hasIdentityAccess(priority,a));
+  await command(d,'master','grant',{member:a,type:'extend',quantity:1});await command(d,a,'extend-request',{roomId:priority.id});
+  await command(d,e,'extend-accept',{roomId:priority.id});
+  assert.equal(priority.expires,priority.started+48*E.H);assert.equal(original.expires,original.started+24*E.H);
+  await command(d,'master','alias',{id:a,alias:'새연어'});
+  for(const r of E.activeRooms(d,a))assert.equal(r.aliases[a],'새연어');
+  let result=await command(d,a,'leave',{roomId:added.id});assert.equal(result.goto,'chat');assert(added.ended);assert(!original.ended&&!priority.ended);
+  await assert.rejects(command(d,a,'message',{roomId:added.id,message:'closed'}));
+  await command(d,a,'save-room',{id:added.id});assert.equal(d.saves[a][0].id,added.id);
+  Date.now=()=>kst('2026-12-18T21:00:00');await command(d,'master','question',{text:'질문',options:['A','B','C']});await command(d,a,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0});assert(E.canQueue(d,a)); // another date is eligible even while extended
+  await command(d,'master','delete',{id:a});assert(original.ended&&priority.ended);assert.equal(E.activeRooms(d,a).length,0);
+ }finally{Date.now=old}
+});
+
+test('busy targets must still meet position and Saturday answer requirements for both item types',async()=>{
+ const {d,a,b}=await setup(),c=await extraMember(d,1),e=await extraMember(d,2),old=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-19T01:00:00');
+  E.user(d,a).position='T';E.user(d,b).position='B';E.user(d,c).position='T';
+  await command(d,'master','question',{text:'질문',options:['하나','둘','셋']});
+  const question=d.saturdayQuestion.id,date=E.nextSaturdayDate(d);
+  for(const id of [a,b,c])await command(d,id,'answer',{question,date,choice:0});
+  await command(d,e,'answer',{question,date,choice:1});
+  await command(d,a,'match');await command(d,b,'match');const room=E.active(d,a);
+  for(const id of [c,e]){await command(d,'master','grant',{member:id,type:'designated',quantity:1});await assert.rejects(command(d,id,'designate',{id:a}));assert.equal(E.countGift(d,id,'designated'),1);await command(d,'master','grant',{member:id,type:'priority',quantity:1});await command(d,id,'priority');let req=E.pendingPriority(d,id);await assert.rejects(command(d,'master','priority-pair',{request:req.id,id:a}));assert(E.pendingPriority(d,id));}
+  assert.equal(E.activeRooms(d,a).length,1);assert.equal(room.ended,null);
+ }finally{Date.now=old}
+});
+
+test('chat peer profile includes only whitelisted bio fields for each live room and never persists them in archives',async()=>{
+ const {d,a,b}=await setup(),c=await extraMember(d,31),other=await extraMember(d,32),old=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-18T03:00:00');
+  await command(d,b,'profile',{relationship:'있음',position:'BM',appeal:'별을 좋아해요'});
+  await command(d,c,'profile',{relationship:'없음',position:'TM',appeal:'책 읽는 걸 좋아해요'});
+  await command(d,a,'match');await command(d,b,'match');const first=E.active(d,a);
+  await command(d,'master','grant',{member:c,type:'designated',quantity:1});
+  await command(d,c,'designate',{id:a});const second=E.active(d,c);
+  const ownView=()=>project(d,a).state.rooms;
+  assert.deepEqual(ownView().find(r=>r.id===first.id).peerProfile,{relationship:'있음',position:'BM',appeal:'별을 좋아해요'});
+  assert.deepEqual(ownView().find(r=>r.id===second.id).peerProfile,{relationship:'없음',position:'TM',appeal:'책 읽는 걸 좋아해요'});
+  assert.equal(ownView().find(r=>r.id===first.id).nicks[b],'');
+  assert.deepEqual(project(d,b).state.rooms[0].peerProfile,{relationship:'없음',position:'M',appeal:'안녕하세요'});
+  assert.equal(project(d,b).state.rooms.length,1);
+  assert.equal(project(d,other).state.rooms.length,0);
+  assert(!JSON.stringify(project(d,other)).includes('별을 좋아해요'));
+  assert.equal(project(d,null).state.rooms.length,0);
+  assert(!('peerProfile' in first)&&!('peerProfile' in second));
+  assert(project(d,'master').state.rooms.every(r=>!('peerProfile' in r)));
+  // Bio edits are available from the next polling response without exposing nicknames.
+  await command(d,b,'profile',{relationship:'없음',position:'T',appeal:'바뀐 소개'});
+  assert.deepEqual(ownView().find(r=>r.id===first.id).peerProfile,{relationship:'없음',position:'T',appeal:'바뀐 소개'});
+  await command(d,'master','grant',{member:a,type:'identity',quantity:1});
+  await command(d,a,'identity-request',{roomId:first.id});await command(d,b,'identity-accept',{roomId:first.id});
+  const revealed=ownView().find(r=>r.id===first.id);assert.equal(revealed.nicks[b],'회원B');assert.deepEqual(Object.keys(revealed.peerProfile).sort(),['appeal','position','relationship']);
+  await command(d,a,'leave',{roomId:first.id});await command(d,a,'save-room',{id:first.id});
+  assert(!('peerProfile' in ownView().find(r=>r.id===first.id)));assert(!('peerProfile' in project(d,a).state.saves[a][0]));
+  assert(ownView().find(r=>r.id===second.id).peerProfile);
+  // Deny even before maintenance marks an expired room ended.
+  Date.now=()=>second.expires;assert(!('peerProfile' in ownView().find(r=>r.id===second.id)));
+ }finally{Date.now=old}
+});
+
+test('Spider server completes mixed runs on easy/normal and same-suit runs on hard; rewards unchanged for all eight sets',async()=>{
+ const {d,a}=await setup();
+ for(const [level,reward] of [[1,20],[2,30],[4,50]]){
+  await command(d,a,'solo-start',{game:'spider',level});let g=d.solos[a].g,deck=E.spiderDeck(),sets=[];
+  if(level===4){
+   for(let suit=0;suit<4;suit++)for(let copy=0;copy<2;copy++)sets.push(Array.from({length:13},(_,i)=>deck.find(c=>c.id===copy*52+suit*13+13-i)));
+  }else{
+   let ranks=Array.from({length:13},(_,i)=>deck.filter(c=>c.rank===13-i));
+   for(let i=0;i<8;i++)sets.push(ranks.map(row=>row[i]));
+  }
+  for(const c of deck)c.up=true;
+  g.stock=[];g.columns=Array.from({length:10},()=>[]);for(let i=0;i<7;i++)g.columns[i]=sets[i];g.columns[7]=sets[7].slice(0,7);g.columns[8]=sets[7].slice(7);
+  assert.equal(E.spiderCollect(g),7);assert(!E.spiderWon(g));const before=E.coinBalance(d,a);
+  await command(d,a,'solo-action',{game:'spider',roundId:g.roundId,action:'move',from:8,index:0,to:7});
+  assert(E.spiderWon(g));assert.equal(g.status,'finished');assert.equal(g.settlement.coins,reward);assert.equal(E.coinBalance(d,a),before+reward);
+  await command(d,a,'solo-action',{game:'spider',roundId:g.roundId,action:'finish'});assert.equal(E.coinBalance(d,a),before+reward);
  }
 });

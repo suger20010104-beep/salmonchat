@@ -13,7 +13,7 @@ const text=(v,max,min=1)=>{check(typeof v==='string','입력값을 확인해 주
 const password=v=>{check(typeof v==='string'&&v.length>=4&&v.length<=80,'비밀번호는 4~80자로 설정해 주세요.');return v};
 const integer=(v,lo,hi)=>{check(Number.isSafeInteger(v)&&v>=lo&&v<=hi,'숫자 입력을 확인해 주세요.');return v};
 const publicUser=u=>{if(!u)return null;let {passwordHash,passwordSalt,...rest}=u;return rest};
-const safeRoom=(r,id,admin=false)=>{let out=structuredClone(r);if(admin){out.messages=[];if(out.saturday)delete out.saturday.choice;return out}let peer=E.opposite(r,id);out.nicks={[id]:r.nicks[id]||'',[peer]:E.hasIdentityAccess(r,id)?r.nicks[peer]||'':''};return out};
+const safeRoom=(r,id,admin=false)=>{let out=structuredClone(r);delete out.peerProfile;if(admin){out.messages=[];if(out.saturday)delete out.saturday.choice;return out}let peer=E.opposite(r,id);out.nicks={[id]:r.nicks[id]||'',[peer]:E.hasIdentityAccess(r,id)?r.nicks[peer]||'':''};return out};
 export function authenticate(d,tokenHash){let s=tokenHash&&d.sessions[tokenHash];return s&&s.expires>Date.now()&&(s.id==='master'||E.user(d,s.id))?s.id:null}
 function revoke(d,id){for(let [k,v] of Object.entries(d.sessions))if(v.id===id)delete d.sessions[k]}
 async function createSession(d,id){let token=randomToken();d.sessions[await digest(token)]={id,expires:Date.now()+SESSION_AGE};return token}
@@ -49,7 +49,16 @@ export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0
  if(id==='master'){Object.assign(base,{users:d.users.map(publicUser),rooms:d.rooms.map(r=>safeRoom(r,id,true)),queue:d.queue,queueSlot:d.queueSlot,gifts:d.gifts,giftLogs:d.giftLogs.slice(0,200),priorityRequests:d.priorityRequests,saturdayAnswers:d.saturdayAnswers,coins:d.coins,coinLogs:d.coinLogs.slice(0,100)})}
  else if(id){let u=E.user(d,id);if(u){base.users.push(publicUser(u));const canPick=E.canUseDesignated(d,u);let related=new Set();for(const m of d.pvp.matches.filter(m=>m.players.includes(id)))for(const p of m.players)related.add(p);
  for(const other of d.users){if(other.id===id||other.status!=='approved'||!canPick&&!related.has(other.id))continue;base.users.push({id:other.id,nick:other.alias,alias:other.alias,status:'approved',busy:!!E.active(d,other.id),priorityPending:!!E.pendingPriority(d,other.id),...(canPick?{relationship:other.relationship,position:other.position,appeal:other.appeal}:{})})}
- base.rooms=d.rooms.filter(r=>r.pair.includes(id)&&(!r.ended||!r.purged)).map(r=>safeRoom(r,id));
+ // Only the corresponding, approved, active chat participant receives the
+ // peer's whitelisted bio. Keep it out of persisted rooms and saved archives.
+ const t=Date.now();
+ base.rooms=d.rooms.filter(r=>r.pair.includes(id)&&(!r.ended||!r.purged)).map(r=>{
+  const out=safeRoom(r,id),peer=E.user(d,E.opposite(r,id));
+  if(!r.ended&&t<r.expires&&u.status==='approved'&&peer?.status==='approved'){
+   out.peerProfile=Object.fromEntries(['relationship','position','appeal'].map(key=>[key,typeof peer[key]==='string'?peer[key]:'']));
+  }
+  return out
+ });
  base.queue=d.queue.includes(id)?[id]:[];base.queueSlot=base.queue.length?d.queueSlot:null;base.dailyUsage={[id]:E.dailyUsage(d,id)};base.saves={[id]:(d.saves[id]||[]).map(r=>safeRoom(r,id))};base.gifts={[id]:d.gifts[id]||{}};base.giftLogs=d.giftLogs.filter(x=>x.userId===id).slice(0,100);base.priorityRequests=d.priorityRequests.filter(x=>x.userId===id);base.coins={[id]:E.coinBalance(d,id)};base.coinLogs=d.coinLogs.filter(x=>x.userId===id).slice(0,100);base.miniGameResults=d.miniGameResults.filter(x=>x.userId===id).slice(-50);
  let key=E.saturdayKey(d);if(key){let answers=d.saturdayAnswers[key]||{},own=answers[id];base.saturdayAnswers[key]={};if(own)base.saturdayAnswers[key][id]=own;if(canPick&&own)for(let x of base.users)if(answers[x.id]?.choice===own.choice)base.saturdayAnswers[key][x.id]={choice:own.choice}}
  pvp.queue=d.pvp.queue.filter(x=>x.id===id);pvp.matches=d.pvp.matches.filter(m=>m.players.includes(id)).slice(-10).map(m=>{let c=structuredClone(m);if(c.game==='blocks')for(let g of Object.values(c.boards)){delete g.rng;delete g.bag}return c});
@@ -57,12 +66,12 @@ export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0
  return {id:id||null,revision:d.revision,serverNow:Date.now(),state:base,pvp,solo}
 }
 export async function command(d,id,cmd,v={}){
- const master=id==='master',u=E.user(d,id),r=u&&E.active(d,id);check(master||u,'로그인이 필요해요.',401);
+ const master=id==='master',u=E.user(d,id);let r=u&&E.active(d,id);check(master||u,'로그인이 필요해요.',401);
  if(cmd==='profile'){check(u,'회원만 수정할 수 있어요.');Object.assign(u,cleanBio(v));return {message:'자기소개서를 저장했어요.'}}
  if(cmd==='password'){let target=master?E.user(d,v.id):u;check(target,'회원을 찾을 수 없어요.');if(!master){let p=await hashPassword(typeof v.old==='string'?v.old.slice(0,80):'',target.passwordSalt);check(equal(p.passwordHash,target.passwordHash),'기존 비밀번호가 올바르지 않아요.')}Object.assign(target,await hashPassword(password(v.password)));if(master)revoke(d,target.id);return {message:'비밀번호를 변경했어요.'}}
  if(master){
-  if(cmd==='alias'){let t=E.user(d,v.id),alias=text(v.alias,30);check(t&&!d.users.some(x=>x.id!==t.id&&x.alias?.toLowerCase()===alias.toLowerCase()),'이미 사용 중인 익명 닉네임이거나 회원이 없어요.');t.alias=alias;if(v.approve===true)t.status='approved';let ar=E.active(d,t.id);if(ar)ar.aliases[t.id]=alias;return {message:'회원 정보를 저장했어요.'}}
-  if(cmd==='delete'){let t=E.user(d,v.id);check(t,'회원을 찾을 수 없어요.');let ar=E.active(d,t.id);if(ar)E.endRoom(d,ar,Date.now(),'회원 탈퇴');E.pvpLeaveState(d.pvp,t.id,'회원 탈퇴');revoke(d,t.id);d.users=d.users.filter(x=>x.id!==t.id);d.queue=d.queue.filter(x=>x!==t.id);delete d.saves[t.id];delete d.gifts[t.id];delete d.coins[t.id];delete d.solos[t.id];delete d.dailyUsage[t.id];for(let a of Object.values(d.saturdayAnswers))delete a[t.id];for(let q of d.priorityRequests)if(q.userId===t.id&&q.status==='pending')q.status='cancelled';return {message:'탈퇴 처리했어요.'}}
+  if(cmd==='alias'){let t=E.user(d,v.id),alias=text(v.alias,30);check(t&&!d.users.some(x=>x.id!==t.id&&x.alias?.toLowerCase()===alias.toLowerCase()),'이미 사용 중인 익명 닉네임이거나 회원이 없어요.');t.alias=alias;if(v.approve===true)t.status='approved';for(const ar of E.activeRooms(d,t.id))ar.aliases[t.id]=alias;return {message:'회원 정보를 저장했어요.'}}
+  if(cmd==='delete'){let t=E.user(d,v.id);check(t,'회원을 찾을 수 없어요.');for(const ar of E.activeRooms(d,t.id))E.endRoom(d,ar,Date.now(),'회원 탈퇴');E.pvpLeaveState(d.pvp,t.id,'회원 탈퇴');revoke(d,t.id);d.users=d.users.filter(x=>x.id!==t.id);d.queue=d.queue.filter(x=>x!==t.id);delete d.saves[t.id];delete d.gifts[t.id];delete d.coins[t.id];delete d.solos[t.id];delete d.dailyUsage[t.id];for(let a of Object.values(d.saturdayAnswers))delete a[t.id];for(let q of d.priorityRequests)if(q.userId===t.id&&q.status==='pending')q.status='cancelled';return {message:'탈퇴 처리했어요.'}}
   if(cmd==='grant'){let t=E.user(d,v.member);check(t&&Object.hasOwn(E.GIFT_TYPES,v.type)&&E.grantGift(d,t,v.type,integer(v.quantity,1,99)),'승인 회원과 수량을 확인하세요.');return {message:'아이템을 지급했어요.'}}
   if(cmd==='prices'){let p={};for(const k of Object.keys(E.GIFT_TYPES)){if(v[k]!==null&&v[k]!==''&&v[k]!==undefined)p[k]=integer(Number(v[k]),1,1000000)}d.coinPrices=p;return {message:'상점 가격을 저장했어요.'}}
   if(cmd==='question'){let q=text(v.text,200),opts=Array.isArray(v.options)?v.options.map(x=>text(x,80)):[];check(opts.length===3&&new Set(opts.map(s=>s.toLowerCase())).size===3,'서로 다른 세 선택지를 입력하세요.');if(!d.saturdayQuestion||d.saturdayQuestion.text!==q||d.saturdayQuestion.options.some((x,i)=>x!==opts[i])){d.saturdayQuestion={id:E.uid(),text:q,options:opts,updatedAt:Date.now()};if(E.isSaturday(d))d.queue=[]}return {message:'토요일 질문을 등록했어요.'}}
@@ -70,10 +79,10 @@ export async function command(d,id,cmd,v={}){
  }
  if(cmd==='priority-cancel'){let q=d.priorityRequests.find(x=>x.id===v.id&&x.status==='pending');check(q&&(master||q.userId===id),'요청을 취소할 수 없어요.');q.status='cancelled';q.resolvedAt=Date.now();if(E.user(d,q.userId))E.giftChange(d,q.userId,'priority',1,'반환');return {message:'우선 매칭권을 반환했어요.'}}
  check(!master&&u?.status==='approved','승인된 회원만 이용할 수 있어요.',403);
- if(['message','identity-request','identity-accept','identity-decline','extend-request','extend-accept','extend-decline','leave'].includes(cmd))check(r&&v.roomId===r.id&&!r.ended&&Date.now()<r.expires,'해당 대화가 종료되었거나 다른 대화로 연결되었어요. 대화방을 다시 확인해 주세요.',409);
+ if(['message','identity-request','identity-accept','identity-decline','extend-request','extend-accept','extend-decline','leave'].includes(cmd)){r=E.activeRooms(d,id).find(room=>room.id===v.roomId);check(r&&Date.now()<r.expires,'해당 대화가 종료되었거나 접근할 수 없어요. 대화방을 다시 확인해 주세요.',409)}
  switch(cmd){
  case 'attendance':check(E.claimAttendance(d,id),'오늘은 이미 출석했어요. 내일 다시 출석해 주세요.',409);return {message:'출석 완료! 10코인이 지급됐어요.'};
- case 'match':{check(E.normalizePosition(u.position),'프로필의 포지션을 T, M, B, TM, BM 중 하나로 먼저 수정해 주세요.');let t=Date.now(),w=E.matchWindow(t);check(w.phase!=='closed','매칭 신청은 목·금·토 21시부터 자정까지, 실시간 매칭은 금·토·일 0시부터 9시까지 가능해요.');E.clean(d,t);E.processMatching(d,t);check(E.canQueue(d,id,w,t),'현재 매칭을 신청할 수 없어요. 대화 종료 시간과 토요일 질문 답변을 확인해 주세요.');E.enqueueMatch(d,id,t);if(w.phase==='pre')return {message:'사전 신청이 완료됐어요. 자정부터 매칭 가능할 때 자동으로 연결됩니다.'};E.processMatching(d,t);if(E.active(d,id))return {goto:'chat',message:'상대와 연결됐어요.'};return {message:'실시간 매칭 대기열에 등록했어요.'}}
+ case 'match':{check(E.normalizePosition(u.position),'프로필의 포지션을 T, M, B, TM, BM 중 하나로 먼저 수정해 주세요.');let t=Date.now(),w=E.matchWindow(t);check(w.phase!=='closed','매칭 신청은 목·금·토 21시부터 자정까지, 실시간 매칭은 금·토·일 0시부터 9시까지 가능해요.');E.clean(d,t);E.processMatching(d,t);check(E.canQueue(d,id,w,t),'현재 회차에 이미 연결된 대화가 있거나 신청 조건을 충족하지 못했어요. 토요일 질문과 우선 매칭 요청을 확인해 주세요.');E.enqueueMatch(d,id,t);if(w.phase==='pre')return {message:'사전 신청이 완료됐어요. 자정부터 매칭 가능할 때 자동으로 연결됩니다.'};E.processMatching(d,t);if(E.activeInSlot(d,id,w.slot))return {goto:'chat',message:'상대와 연결됐어요.'};return {message:'실시간 매칭 대기열에 등록했어요.'}}
  case 'cancel-match':d.queue=d.queue.filter(x=>x!==id);return {message:'매칭 대기를 취소했어요.'};
  case 'answer':{check(E.isSaturday(d)&&d.saturdayQuestion?.id===v.question&&E.nextSaturdayDate(d)===v.date&&E.satAnswer(d,id)===null,'이번 질문을 확인해 주세요.');let key=E.saturdayKey(d);(d.saturdayAnswers[key]??={})[id]={choice:integer(v.choice,0,2),answeredAt:Date.now()};return {message:'답변을 제출했어요.'}}
  case 'message':{check(r&&!r.ended&&Date.now()<r.expires,'대화가 종료됐어요.');let msg=text(v.message,1000);check(r.messages.length<10000,'이 대화의 저장 한도에 도달했어요.');let prev=r.messages.findLast(x=>x.from===id);check(!prev||Date.now()-prev.time>=200,'메시지를 조금 천천히 보내 주세요.',429);r.messages.push({from:id,text:msg,time:Date.now()});return {}}
@@ -83,7 +92,7 @@ export async function command(d,id,cmd,v={}){
  case 'extend-request':check(E.canRequestExtension(d,r,id)&&E.extendRoom(d,r,id),'연장권이 부족하거나 이미 요청했어요.');return {message:'연장 요청을 보냈어요.'};
  case 'extend-accept':check(r&&E.pendingExtension(r)?.requester!==id&&E.pendingExtension(r)&&E.extendRoom(d,r,id),'받은 요청이 없어요.');return {message:'대화가 총 48시간으로 연장됐어요.'};
  case 'extend-decline':check(E.declineExtension(d,r,id),'받은 요청이 없어요.');return {message:'연장 요청을 거절했어요.'};
- case 'leave':check(r,'현재 대화가 없어요.');E.endRoom(d,r,Date.now(),'나가기');return {goto:'history',message:'대화를 종료했어요.'};
+ case 'leave':check(r,'현재 대화가 없어요.');E.endRoom(d,r,Date.now(),'나가기');return {goto:E.active(d,id)?'chat':'history',message:'대화를 종료했어요.'};
  case 'save-room':{let room=d.rooms.find(x=>x.id===v.id&&x.pair.includes(id)&&x.ended&&!x.purged&&Date.now()<x.ended+12*E.H),list=d.saves[id]??=[];check(room&&list.length<5&&!list.some(x=>x.id===v.id),'저장 기간이 지났거나 최대 5개를 저장했어요.');list.unshift({...safeRoom(room,id),peer:E.peerName(room,id),savedAt:Date.now()});return {message:'대화를 저장했어요.'}}
  case 'unsave':d.saves[id]=(d.saves[id]||[]).filter(x=>x.id!==v.id);return {message:'저장 대화를 삭제했어요.'};
  case 'buy':{let p=E.coinPrice(d,v.type);check(Object.hasOwn(E.GIFT_TYPES,v.type)&&p!==null&&p===v.price&&E.coinBalance(d,id)>=p,'가격이 변경되었거나 코인이 부족해요.');check(E.coinChange(d,id,-p,'아이템 구매',E.GIFT_TYPES[v.type].name));E.giftChange(d,id,v.type,1,'구매');return {message:'아이템을 구매했어요.'}}

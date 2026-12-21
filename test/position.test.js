@@ -72,3 +72,16 @@ test('Saturday midnight pairs only same answers and prioritizes eligible TM/BM w
   assert.equal(restored.queue.length,1);assert(['0','1'].includes(restored.queue[0]));
  }finally{Date.now=real}
 });
+
+test('when earlier rooms forbid duplicate pairs, matching still maximizes pairs and priority members',()=>{
+ const positions=['T','B','M','TM','BM'];let seed=1968;
+ const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+ function brute(d,ids){if(ids.length<2)return [0,0];const a=ids[0],pa=E.user(d,a).position;let best=brute(d,ids.slice(1));for(let i=1;i<ids.length;i++){let b=ids[i],pb=E.user(d,b).position;if(!E.compatiblePositions(pa,pb)||d.rooms.some(r=>!r.ended&&r.pair.includes(a)&&r.pair.includes(b)))continue;let v=brute(d,ids.filter(x=>x!==a&&x!==b));v=[v[0]+1,v[1]+Number(E.priorityPosition(pa))+Number(E.priorityPosition(pb))];if(v[0]>best[0]||v[0]===best[0]&&v[1]>best[1])best=v}return best}
+ for(let k=0;k<300;k++){
+  const n=2+Math.floor(random()*8),d=fixture(Array.from({length:n},()=>positions[Math.floor(random()*5)])),members=ids(d);
+  for(let a=0;a<n;a++)for(let b=a+1;b<n;b++)if(random()<.2)d.rooms.push({pair:[members[a],members[b]],ended:null});
+  const pairs=E.positionPairs(d,members,random),wanted=brute(d,members);
+  assert.deepEqual([pairs.length,pairs.flat().filter(id=>E.priorityPosition(E.user(d,id).position)).length],wanted);
+  assert.equal(new Set(pairs.flat()).size,pairs.length*2);assert(pairs.every(([a,b])=>!d.rooms.some(r=>r.pair.includes(a)&&r.pair.includes(b))));
+ }
+});

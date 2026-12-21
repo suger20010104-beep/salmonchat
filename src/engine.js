@@ -15,7 +15,42 @@ function recordDaily(d,id,t=Date.now()){let record=dailyUsage(d,id,t);(d.dailyUs
 function consumeDaily(d,id,mode,t=Date.now()){let u=recordDaily(d,id,t);if(!['solo','pvp'].includes(mode)||u[mode]>=DAILY_GAME_LIMIT)return false;u[mode]++;return true}
 function claimAttendance(d,id,t=Date.now()){let u=recordDaily(d,id,t);if(u.attended)return false;if(!coinChange(d,id,ATTENDANCE_REWARD,'출석 보상',u.date))return false;u.attended=true;return true}
 
-function canQueue(d,id,w=matchWindow(),t=Date.now(),keepReserved=false){let u=user(d,id),r=active(d,id);return !!(w.phase!=='closed'&&u?.status==='approved'&&!u.demoBot&&!pendingPriority(d,id)&&saturdayEligible(d,id,t)&&(!r||((w.phase==='pre'||keepReserved)&&r.expires<w.end)))}
+// Position labels are case-insensitive; TM and BM can match every valid
+// position and are served first. Only T/T and B/B are incompatible.
+const POSITIONS=Object.freeze(['T','M','B','TM','BM']);
+function normalizePosition(v){const p=typeof v==='string'?v.trim().toUpperCase():'';return POSITIONS.includes(p)?p:''}
+function priorityPosition(v){const p=normalizePosition(v);return p==='TM'||p==='BM'}
+function compatiblePositions(a,b){a=normalizePosition(a);b=normalizePosition(b);return !!a&&!!b&&!(a===b&&(a==='T'||a==='B'))}
+// With only same-side T/T and B/B forbidden, the maximum number of pairs
+// is bounded by half the group and by the number outside either largest
+// restricted side. Every priority member is universally compatible.
+const maxPositionPairs=(n,t,b)=>Math.max(0,Math.min(Math.floor(n/2),n-Math.max(t,b)));
+function positionPairs(d,ids,random=Math.random){
+ let pool=ids.map(id=>({id,p:normalizePosition(user(d,id)?.position)})).filter(x=>x.p),pairs=[];
+ for(let i=pool.length-1;i>0;i--){let j=Math.floor(random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]]}
+ // Random order within each priority tier; do not delay or disturb an
+ // existing connection to wait for a possible future priority member.
+ pool.sort((a,b)=>Number(priorityPosition(b.p))-Number(priorityPosition(a.p)));
+ while(pool.length>=2){
+  const n=pool.length,t=pool.filter(x=>x.p==='T').length,b=pool.filter(x=>x.p==='B').length,pri=pool.filter(x=>priorityPosition(x.p)).length;
+  const goal=maxPositionPairs(n,t,b),priorityGoal=Math.min(pri,2*goal);
+  if(!goal)break;
+  const a=pool.shift();
+  // Prefer a random compatible choice only if it preserves both the
+  // maximum total pair count and maximum number of priority members served.
+  const i=pool.findIndex(x=>{
+   if(!compatiblePositions(a.p,x.p))return false;
+   const remain=maxPositionPairs(n-2,t-Number(a.p==='T')-Number(x.p==='T'),b-Number(a.p==='B')-Number(x.p==='B'));
+   const served=Number(priorityPosition(a.p))+Number(priorityPosition(x.p));
+   return remain+1===goal&&served+Math.min(pri-served,2*remain)>=priorityGoal
+  });
+  if(i<0)continue; // An unpaired member remains in the original wait queue.
+  pairs.push([a.id,pool.splice(i,1)[0].id])
+ }
+ return pairs
+}
+
+function canQueue(d,id,w=matchWindow(),t=Date.now(),keepReserved=false){let u=user(d,id),r=active(d,id);return !!(w.phase!=='closed'&&u?.status==='approved'&&!u.demoBot&&normalizePosition(u.position)&&!pendingPriority(d,id)&&saturdayEligible(d,id,t)&&(!r||((w.phase==='pre'||keepReserved)&&r.expires<w.end)))}
 function processMatching(d,t=Date.now()){
  let w=matchWindow(t),changed=false;
  if(w.phase==='closed'||d.queueSlot!==w.slot){if(d.queue.length||d.queueSlot!=null||d.queueBatchPending){d.queue=[];d.queueSlot=null;d.queueBatchPending=false;changed=true}return changed}
@@ -25,7 +60,7 @@ function processMatching(d,t=Date.now()){
  let scheduled=!!d.queueBatchPending,start=t;
  if(d.queueBatchPending){d.queueBatchPending=false;changed=true}
  let groups=new Map();for(let id of d.queue){if(active(d,id))continue;let key=isSaturday(d,t)?satAnswer(d,id,t):'all';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(id)}
- for(const group of groups.values()){for(let i=group.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[group[i],group[j]]=[group[j],group[i]]}while(group.length>=2){let a=group.pop(),b=group.pop();let room=createRoom(d,a,b,'random',start);room.matchMode=scheduled?'scheduled':'live';room.matchSlot=w.slot;changed=true}}
+ for(const group of groups.values())for(const [a,b] of positionPairs(d,group)){let room=createRoom(d,a,b,'random',start);room.matchMode=scheduled?'scheduled':'live';room.matchSlot=w.slot;changed=true}
  return changed
 }
 function enqueueMatch(d,id,t=Date.now()){let w=matchWindow(t);if(!canQueue(d,id,w,t))return false;if(d.queueSlot!==w.slot){d.queue=[];d.queueSlot=w.slot;d.queueBatchPending=w.phase==='pre'}if(!d.queue.includes(id))d.queue.push(id);return true}
@@ -105,10 +140,10 @@ function totalGifts(d,id){return Object.keys(GIFT_TYPES).reduce((sum,type)=>sum+
 function pendingPriority(d,id){return (d.priorityRequests||[]).find(x=>x.userId===id&&x.status==='pending')}
 function giftChange(d,id,type,delta,action){let bag=d.gifts[id]||(d.gifts[id]={});bag[type]=countGift(d,id,type)+delta;d.giftLogs.unshift({id:uid(),userId:id,nick:user(d,id)?.nick||'탈퇴 회원',type,delta,action,time:now(d)})}
 function grantGift(d,t,type,qty){if(t.status!=='approved'||t.demoBot||!GIFT_TYPES[type]||!Number.isInteger(qty)||qty<1||qty>99)return false;giftChange(d,t.id,type,qty,'지급');return true}
-function selectionStatus(d,x,allowPriority,requesterId){if(active(d,x.id))return '대화 진행 중';if(!allowPriority&&pendingPriority(d,x.id))return '우선 매칭 대기';if(requesterId&&isSaturday(d)){if(!saturdayEligible(d,x.id)||!saturdayEligible(d,requesterId))return '질문 미응답';if(!sameSaturdayAnswer(d,requesterId,x.id))return '답변 불일치'}return ''}
-function canUseDesignated(d,u){return u?.status==='approved'&&!active(d,u.id)&&!pendingPriority(d,u.id)&&countGift(d,u.id,'designated')>0&&open(d)&&saturdayEligible(d,u.id)}
+function selectionStatus(d,x,allowPriority,requesterId){if(active(d,x.id))return '대화 진행 중';if(!allowPriority&&pendingPriority(d,x.id))return '우선 매칭 대기';if(requesterId&&!compatiblePositions(user(d,requesterId)?.position,x.position))return '포지션 불일치';if(requesterId&&isSaturday(d)){if(!saturdayEligible(d,x.id)||!saturdayEligible(d,requesterId))return '질문 미응답';if(!sameSaturdayAnswer(d,requesterId,x.id))return '답변 불일치'}return ''}
+function canUseDesignated(d,u){return u?.status==='approved'&&!!normalizePosition(u.position)&&!active(d,u.id)&&!pendingPriority(d,u.id)&&countGift(d,u.id,'designated')>0&&open(d)&&saturdayEligible(d,u.id)}
 function approvedOthers(d,id){return d.users.filter(x=>x.id!==id&&x.status==='approved'&&!x.demoBot)}
-function validPriority(d,requestId,targetId){let q=d.priorityRequests.find(x=>x.id===requestId&&x.status==='pending'),u=q&&user(d,q.userId),t=user(d,targetId);return u&&t&&u.id!==t.id&&!u.demoBot&&!t.demoBot&&u.status==='approved'&&t.status==='approved'&&!active(d,u.id)&&!active(d,t.id)&&sameSaturdayAnswer(d,u.id,t.id)?{q,u,t}:null}
+function validPriority(d,requestId,targetId){let q=d.priorityRequests.find(x=>x.id===requestId&&x.status==='pending'),u=q&&user(d,q.userId),t=user(d,targetId);return u&&t&&u.id!==t.id&&!u.demoBot&&!t.demoBot&&u.status==='approved'&&t.status==='approved'&&!active(d,u.id)&&!active(d,t.id)&&compatiblePositions(u.position,t.position)&&sameSaturdayAnswer(d,u.id,t.id)?{q,u,t}:null}
 function isSaturday(d,t=now(d)){let k=new Date(t+9*H),day=k.getUTCDay(),hour=k.getUTCHours();return (day===5&&hour>=21)||(day===6&&hour<21)}
 function nextSaturdayDate(d,t=now(d)){return new Date(t+((6-dayIdx(t)+7)%7)*DAY+9*H).toISOString().slice(0,10)}
 function saturdayKey(d,t=now(d)){return d.saturdayQuestion?`${nextSaturdayDate(d,t)}|${d.saturdayQuestion.id}`:null}
@@ -188,4 +223,4 @@ function initial(){return {version:1,clockOffset:0,dayMode:'real',users:[],rooms
 function settleMiniGameReward(d,userId,gameId,roundId,result){let u=user(d,userId),g=MINI_GAMES.find(x=>x.id===gameId);if(!u||u.demoBot||u.status!=='approved'||!g||typeof roundId!=='string'||!roundId.trim()||roundId.length>128)return {ok:false,reason:'invalid'};let coins=calculateGameReward(gameId,result);if(coins===null)return {ok:false,reason:'invalid_result'};if(d.miniGameResults.some(x=>x.userId===userId&&x.gameId===gameId&&x.roundId===roundId))return {ok:false,reason:'already_paid'};let bonusCoins=tileBonusReward(g.reward,result),value=g.reward.metric==='win'?result.won:result[g.reward.metric],detail=g.name+(g.reward.difficultyRewards?' · '+g.reward.difficultyRewards.find(x=>x[0]===result.difficulty)[1]:'')+' · '+(g.reward.metric==='win'?(value?'승리':'미승리'):coinFmt(value)+g.reward.unit)+(bonusCoins?' · 2048 타일 달성 +'+bonusCoins+'코인':'');if(coins&&!coinChange(d,userId,coins,'미니게임 보상',detail))return {ok:false,reason:'wallet_error'};d.miniGameResults.push({id:uid(),userId,gameId,roundId,metric:g.reward.metric,value,coins,...(g.reward.difficultyRewards?{difficulty:result.difficulty}:{}),...(g.reward.tileBonus?{highest:result.highest??0,bonusCoins}:{}),finishedAt:now(d)});return {ok:true,coins,balance:coinBalance(d,userId),...(g.reward.tileBonus?{bonusCoins}: {})}}
 function pvpSettle(d,m){if(m.status!=='finished'||m.settled)return false;let changed=false;for(let id of m.players){if(!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id))continue;let won=m.winner===id,coins=won?PVP_REWARD:0;if(coins&&!coinChange(d,id,coins,'미니게임 보상',MINI_GAMES.find(x=>x.id===m.game).name+' · 유저 대결 승리'))continue;d.miniGameResults.push({id:uid(),userId:id,gameId:m.game,roundId:m.id,mode:'pvp',metric:'win',value:won,coins,finishedAt:now(d)});changed=true}m.settled=m.players.every(id=>!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id));return changed||m.settled}
 
-export {H,uid,now,dayIdx,open,matchWindow,nextMatchBoundary,canQueue,processMatching,enqueueMatch,DAILY_GAME_LIMIT,ATTENDANCE_REWARD,kstDate,dailyUsage,consumeDaily,claimAttendance,user,active,opposite,GIFT_TYPES,DEFAULT_COIN_PRICES,DEFAULT_THEME,THEME_ROLES,PERSONAL_FONTS,DIFFICULTY_REWARDS,MINI_GAMES,BLOCK_COLS,BLOCK_ROWS,BLOCK_SHAPE_VERSION,NUMBER_SIZE,SPIDER_COLUMNS,OMOK_SIZE,PVP_TARGET,PVP_REWARD,PVP_TIMEOUT,initial,settleMiniGameReward,pvpSettle,endRoom,clean,createRoom,peerName,hasIdentityAccess,identityRequest,pendingExtension,canRequestIdentity,canRequestExtension,refundChatTicket,refundPendingChatTickets,requestIdentity,acceptReveal,declineIdentity,extendRoom,declineExtension,addNote,countGift,totalGifts,pendingPriority,giftChange,grantGift,selectionStatus,canUseDesignated,approvedOthers,validPriority,isSaturday,nextSaturdayDate,saturdayKey,saturdayAnswers,satAnswer,saturdayEligible,sameSaturdayAnswer,getPersonalTheme,luminance,contrastRatio,themeError,gameMaxReward,calculateGameReward,coinBalance,coinChange,coinPrice,emptyBlockRow,newBlockState,blockRandom,blockBag,blockBounds,blockFits,placeBlockKind,spawnBlock,holdBlock,shiftBlock,rotateBlock,blockDropDistance,clearBlockRows,lockBlock,blockGravity,newNumberState,mergeNumberLine,numberCoordinates,numberCanMove,numberSpawn,applyNumberMove,newSpiderState,spiderDeck,spiderInitialize,spiderRun,spiderCanMove,spiderReveal,spiderCollect,spiderWon,spiderSnapshot,spiderRemember,spiderAfterAction,applySpiderMove,applySpiderDeal,applySpiderUndo,findSpiderHint,newOmokState,omokIn,omokLineWin,omokCandidates,omokPotential,omokRank,omokWithStone,omokChooseAI,applyOmokStone,pvpEligible,pvpActiveMatch,pvpOther,pvpFinish,newPvpMatch,pvpPruneQueue,pvpJoinState,pvpLeaveState,pvpDecideBlocks,pvpAdvanceBlocks,pvpApplyBlock,pvpApplyOmok,pvpTouch};
+export {POSITIONS,normalizePosition,priorityPosition,compatiblePositions,positionPairs,H,uid,now,dayIdx,open,matchWindow,nextMatchBoundary,canQueue,processMatching,enqueueMatch,DAILY_GAME_LIMIT,ATTENDANCE_REWARD,kstDate,dailyUsage,consumeDaily,claimAttendance,user,active,opposite,GIFT_TYPES,DEFAULT_COIN_PRICES,DEFAULT_THEME,THEME_ROLES,PERSONAL_FONTS,DIFFICULTY_REWARDS,MINI_GAMES,BLOCK_COLS,BLOCK_ROWS,BLOCK_SHAPE_VERSION,NUMBER_SIZE,SPIDER_COLUMNS,OMOK_SIZE,PVP_TARGET,PVP_REWARD,PVP_TIMEOUT,initial,settleMiniGameReward,pvpSettle,endRoom,clean,createRoom,peerName,hasIdentityAccess,identityRequest,pendingExtension,canRequestIdentity,canRequestExtension,refundChatTicket,refundPendingChatTickets,requestIdentity,acceptReveal,declineIdentity,extendRoom,declineExtension,addNote,countGift,totalGifts,pendingPriority,giftChange,grantGift,selectionStatus,canUseDesignated,approvedOthers,validPriority,isSaturday,nextSaturdayDate,saturdayKey,saturdayAnswers,satAnswer,saturdayEligible,sameSaturdayAnswer,getPersonalTheme,luminance,contrastRatio,themeError,gameMaxReward,calculateGameReward,coinBalance,coinChange,coinPrice,emptyBlockRow,newBlockState,blockRandom,blockBag,blockBounds,blockFits,placeBlockKind,spawnBlock,holdBlock,shiftBlock,rotateBlock,blockDropDistance,clearBlockRows,lockBlock,blockGravity,newNumberState,mergeNumberLine,numberCoordinates,numberCanMove,numberSpawn,applyNumberMove,newSpiderState,spiderDeck,spiderInitialize,spiderRun,spiderCanMove,spiderReveal,spiderCollect,spiderWon,spiderSnapshot,spiderRemember,spiderAfterAction,applySpiderMove,applySpiderDeal,applySpiderUndo,findSpiderHint,newOmokState,omokIn,omokLineWin,omokCandidates,omokPotential,omokRank,omokWithStone,omokChooseAI,applyOmokStone,pvpEligible,pvpActiveMatch,pvpOther,pvpFinish,newPvpMatch,pvpPruneQueue,pvpJoinState,pvpLeaveState,pvpDecideBlocks,pvpAdvanceBlocks,pvpApplyBlock,pvpApplyOmok,pvpTouch};

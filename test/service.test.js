@@ -4,12 +4,12 @@ import {freshState,normalizeState,authCommand,authenticate,digest,command,projec
 import * as E from '../src/engine.js';
 const env={MASTER_PASSWORD:'test-only-admin-secret-123',MASTER_NICK:'master'};
 async function setup(){let d=freshState();let admin=await authCommand(d,'master-login',{nick:'master',password:env.MASTER_PASSWORD},env,'master-ip');
- const a=await authCommand(d,'signup',{nick:'회원A',password:'pass12345',relationship:'없음',position:'리드',appeal:'안녕하세요'},env,'a-ip');
- const b=await authCommand(d,'signup',{nick:'회원B',password:'pass12345',relationship:'없음',position:'기타',appeal:'반갑습니다'},env,'b-ip');
+ const a=await authCommand(d,'signup',{nick:'회원A',password:'pass12345',relationship:'없음',position:'M',appeal:'안녕하세요'},env,'a-ip');
+ const b=await authCommand(d,'signup',{nick:'회원B',password:'pass12345',relationship:'없음',position:'M',appeal:'반갑습니다'},env,'b-ip');
  assert.equal(authenticate(d,await digest(admin.token)),'master');assert.equal(authenticate(d,await digest(a.token)),a.id);
  await command(d,'master','alias',{id:a.id,alias:'달빛',approve:true});await command(d,'master','alias',{id:b.id,alias:'별빛',approve:true});
  return {d,a:a.id,b:b.id}}
-test('authentication, authorization and private member projections',async()=>{let d=freshState();assert.equal(d.users.length,0);let a=await authCommand(d,'signup',{nick:'one',password:'good-pass-123',relationship:'없음',position:'기타',appeal:'hello'},env,'x');assert.equal(E.user(d,a.id).status,'pending');assert.notEqual(E.user(d,a.id).passwordHash,'good-pass-123');
+test('authentication, authorization and private member projections',async()=>{let d=freshState();assert.equal(d.users.length,0);let a=await authCommand(d,'signup',{nick:'one',password:'good-pass-123',relationship:'없음',position:'M',appeal:'hello'},env,'x');assert.equal(E.user(d,a.id).status,'pending');assert.notEqual(E.user(d,a.id).passwordHash,'good-pass-123');
  await assert.rejects(command(d,a.id,'grant',{member:a.id,type:'identity',quantity:99}));await assert.rejects(command(d,a.id,'solo-start',{game:'number'}));await assert.rejects(authCommand(d,'login',{nick:'one',password:'bad-pass'},env,'y'));
  let logged=await authCommand(d,'login',{nick:'one',password:'good-pass-123'},env,'z');assert.equal(logged.id,a.id);assert(!JSON.stringify(project(d,'master')).includes('passwordHash'));assert(!JSON.stringify(project(d,a.id)).includes('passwordSalt'));assert.equal(project(d,null).state.users.length,0);assert(!JSON.stringify(project(d,null)).includes('one'));
  await command(d,'master','alias',{id:a.id,alias:'익명A',approve:true});assert.equal(E.user(d,a.id).status,'approved');await assert.rejects(command(d,a.id,'prices',{theme:1}));await authCommand(d,'logout',{},env,'x',await digest(logged.token));assert.equal(authenticate(d,await digest(logged.token)),null)})
@@ -31,11 +31,11 @@ test('two accounts play online omok and only winner receives 30 coins; rematch b
 
 
 test('same account works on another device after storage reload; logout is isolated',async()=>{
- let d=freshState();const mobile=await authCommand(d,'signup',{nick:'기기공유',password:'portable-pass-123',relationship:'없음',position:'기타',appeal:'안녕'},env,'mobile-ip');
+ let d=freshState();const mobile=await authCommand(d,'signup',{nick:'기기공유',password:'portable-pass-123',relationship:'없음',position:'M',appeal:'안녕'},env,'mobile-ip');
  await command(d,'master','alias',{id:mobile.id,alias:'연어',approve:true});
  await command(d,'master','grant',{member:mobile.id,type:'extend',quantity:2});
  E.coinChange(d,mobile.id,120,'test');
- await command(d,mobile.id,'profile',{relationship:'없음',position:'기타',appeal:'모바일에서 수정'});
+ await command(d,mobile.id,'profile',{relationship:'없음',position:'M',appeal:'모바일에서 수정'});
  // Simulate durable storage serialization, restart and a second device without cookies.
  d=normalizeState(JSON.parse(JSON.stringify(d)));
  const pc=await authCommand(d,'login',{nick:'기기공유',password:'portable-pass-123'},env,'pc-ip');
@@ -75,7 +75,7 @@ test('KST weekly schedule boundaries and next alarm wake-up',()=>{
 });
 
 async function extraMember(d,n){
- const x=await authCommand(d,'signup',{nick:'추가'+n,password:'pass12345',relationship:'없음',position:'기타',appeal:'안녕'},env,'extra-'+n);
+ const x=await authCommand(d,'signup',{nick:'추가'+n,password:'pass12345',relationship:'없음',position:'M',appeal:'안녕'},env,'extra-'+n);
  await command(d,'master','alias',{id:x.id,alias:'별'+n,approve:true});return x.id
 }
 test('Thursday pre-registration is durable; midnight offline batch, live leftovers and cutoff',async()=>{
@@ -150,7 +150,7 @@ test('Sunday chats keep their own exact deadline on Monday and Tuesday, not the 
   maintain(d);assert.equal(normal.ended,normal.expires);assert.equal(E.active(d,a),undefined);
   assert.equal(E.active(d,c),long);await command(d,e,'message',{roomId:long.id,message:'연장 대화 계속'});
   // Weekday features remain usable independent of the chat or matching hours.
-  await command(d,a,'profile',{relationship:'없음',position:'기타',appeal:'월요일 수정'});
+  await command(d,a,'profile',{relationship:'없음',position:'M',appeal:'월요일 수정'});
   await command(d,a,'solo-start',{game:'number'});assert.equal(d.solos[a].g.status,'playing');
   await assert.rejects(command(d,a,'match'));
   Date.now=()=>normal.expires+12*E.H;maintain(d);assert(normal.purged);
@@ -240,7 +240,7 @@ test('2048 tile bonus adds 50 once per completed number round; existing score re
 });
 
 test('four-character passwords and single-character/emoji nicknames work across signup, login, approval and reset',async()=>{
- const d=freshState(),env={MASTER_NICK:'master',MASTER_PASSWORD:'8351'},bio={relationship:'없음',position:'기타',appeal:'안녕'};
+ const d=freshState(),env={MASTER_NICK:'master',MASTER_PASSWORD:'8351'},bio={relationship:'없음',position:'M',appeal:'안녕'};
  await assert.rejects(authCommand(d,'master-login',{nick:'master',password:'123'}, {...env,MASTER_PASSWORD:'123'},'master-invalid'),/4자 이상/);
  const admin=await authCommand(d,'master-login',{nick:'master',password:'8351'},env,'master-good');
  assert.equal(authenticate(d,await digest(admin.token)),'master');

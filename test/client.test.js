@@ -10,7 +10,7 @@ function client(d){let id=null,handlers={},sessions=new Map(),els={app:{innerHTM
  const fetch=async(url,opts)=>{try{if(opts.method==='GET'){maintain(d,id);return {json:async()=>project(d,id)}}let {action,payload}=JSON.parse(opts.body);let result={};if(['signup','login','master-login','logout'].includes(action)){result=await authCommand(d,action,payload,env,'mock-client-'+(id||payload.nick));id=result.id}else result=await command(d,id,action,payload);maintain(d,id);d.revision++;return {json:async()=>({...project(d,id),message:result?.message,goto:result?.goto})}}catch(e){return {json:async()=>({...project(d,id),error:e.message})}}};
  let ctx=vm.createContext({console,crypto:webcrypto,TextEncoder,Uint8Array,Intl,Date,Math,structuredClone,fetch,URL,localStorage:{getItem(){throw Error('localStorage must not be used')},setItem(){throw Error('localStorage must not be used')}},sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},document:{getElementById:n=>els[n]||null,querySelector:()=>null,addEventListener(n,f){(handlers[n]??=[]).push(f)},activeElement:null,visibilityState:'visible'},window:{addEventListener(){}},setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},FormData:class{constructor(f){return Object.entries(f.values)}},assert,handlers});vm.runInContext(code,ctx);return x=>vm.runInContext(x,ctx)
 }
-test('production app renders and uses server sessions and game state',async()=>{let d=freshState(),a=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));a("assert(app.innerHTML.includes('회원가입'));assert(!app.innerHTML.includes('마스터 체험'))");await a("liveRequest('signup',{nick:'프로필A',password:'goodpass123',relationship:'없음',position:'기타',appeal:'인사'},true)");let id=a('getSession()');assert(id);a("assert(app.innerHTML.includes('승인 대기 중'))");await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");await master("liveRequest('alias',{id:"+JSON.stringify(id)+",alias:'달빛',approve:true},true)");await a("liveFetch(null,true)");a("assert(app.innerHTML.includes('미니게임'));assert(!app.innerHTML.includes('미리보기 설정'));assert(!app.innerHTML.includes('데모 상대와 체험'));openBlockGame(read(),currentUser(read()));assert(page==='blockgame')");await a("liveRequest('solo-start',{game:'blocks'},true)");a("assert.equal(blockSession.status,'playing');assert.equal(blockSession.piece.cells.length,4)");await a("liveSoloAction('blocks','hold')");a("assert(blockSession.holdUsed)");await a("liveSoloAction('blocks','finish',{},true)");a("assert.equal(blockSession.status,'finished');navTo('home');assert.equal(page,'home');openPvpLobby('omok');assert(app.innerHTML.includes('대결 상대 찾기'))");await a("liveRequest('pvp-join',{game:'omok'},true)");a("assert(app.innerHTML.includes('상대를 기다리는 중'))");await a("liveRequest('logout',{},true)");a("assert(!getSession());assert(app.innerHTML.includes('로그인'))")})
+test('production app renders and uses server sessions and game state',async()=>{let d=freshState(),a=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));a("assert(app.innerHTML.includes('회원가입'));assert(!app.innerHTML.includes('마스터 체험'))");await a("liveRequest('signup',{nick:'프로필A',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");let id=a('getSession()');assert(id);a("assert(app.innerHTML.includes('승인 대기 중'))");await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");await master("liveRequest('alias',{id:"+JSON.stringify(id)+",alias:'달빛',approve:true},true)");await a("liveFetch(null,true)");a("assert(app.innerHTML.includes('미니게임'));assert(!app.innerHTML.includes('미리보기 설정'));assert(!app.innerHTML.includes('데모 상대와 체험'));openBlockGame(read(),currentUser(read()));assert(page==='blockgame')");await a("liveRequest('solo-start',{game:'blocks'},true)");a("assert.equal(blockSession.status,'playing');assert.equal(blockSession.piece.cells.length,4)");await a("liveSoloAction('blocks','hold')");a("assert(blockSession.holdUsed)");await a("liveSoloAction('blocks','finish',{},true)");a("assert.equal(blockSession.status,'finished');navTo('home');assert.equal(page,'home');openPvpLobby('omok');assert(app.innerHTML.includes('대결 상대 찾기'))");await a("liveRequest('pvp-join',{game:'omok'},true)");a("assert(app.innerHTML.includes('상대를 기다리는 중'))");await a("liveRequest('logout',{},true)");a("assert(!getSession());assert(app.innerHTML.includes('로그인'))")})
 
 
 test('touch long-press prevention keeps form editing menus and desktop context menus',async()=>{
@@ -42,7 +42,7 @@ test('client matching status follows KST windows and shows pre-registration cont
  assert.equal(matchWindow(Date.parse('2026-12-18T21:00:00+09:00')).phase,'pre');
  assert.equal(matchWindow(Date.parse('2026-12-19T21:00:00+09:00')).phase,'pre');
  assert.equal(matchWindow(Date.parse('2026-12-20T21:00:00+09:00')).phase,'closed');
- let fake=initial(),u={id:'test',nick:'테스트',alias:'익명',status:'approved'};
+ let fake=initial(),u={id:'test',nick:'테스트',alias:'익명',status:'approved',position:'M'};
  fake.users.push(u);fake.clockOffset=Date.parse('2026-12-17T21:10:00+09:00')-Date.now();
  assert(matchHero(fake,u).includes('자정 매칭 사전 신청'));
  fake.queue=['test'];fake.queueSlot=Date.parse('2026-12-18T00:00:00+09:00');assert(matchHero(fake,u).includes('사전 신청 취소'));
@@ -54,7 +54,7 @@ test('client matching status follows KST windows and shows pre-registration cont
 
 test('home attendance and independent daily quotas render and update from server',async()=>{
  let d=freshState(),a=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));
- await a("liveRequest('signup',{nick:'출석회원',password:'goodpass123',relationship:'없음',position:'기타',appeal:'안녕'},true)");
+ await a("liveRequest('signup',{nick:'출석회원',password:'goodpass123',relationship:'없음',position:'M',appeal:'안녕'},true)");
  const id=a('getSession()');await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");
  await master("liveRequest('alias',{id:"+JSON.stringify(id)+",alias:'출석연어',approve:true},true)");await a("liveFetch(null,true)");
  a("assert(app.innerHTML.includes('출석하기 +10코인'));assert(app.innerHTML.includes('혼자 하기 잔여'));assert(app.innerHTML.includes('유저 대결 잔여'))");
@@ -103,4 +103,17 @@ test('client gives readable backend connection errors instead of raw JSON parser
    await assert.rejects(liveFetch('master-login',{nick:'master',password:'1234'}),/SALMON_BACKEND/);
    assert.equal(liveConnected,false);
  })()`);
+});
+
+test('position inputs, profile correction notice, and incompatible picker states',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`assert(bioFields().includes('T / M / B / TM / BM'));
+ assert(bioFields({position:'tm'}).includes('value="TM"'));
+ assert(compatiblePositions('T','tm'));assert(!compatiblePositions('b','B'));
+ let d=initial(),u={id:'a',nick:'a',alias:'a',status:'approved',position:'previous'},other={id:'b',nick:'b',alias:'b',status:'approved',position:'T'};
+ d.users=[u,other];d.clockOffset=Date.parse('2026-12-18T01:00:00+09:00')-Date.now();
+ assert(matchHero(d,u).includes('포지션 수정 필요'));
+ u.position='t';assert.equal(selectionStatus(d,other,false,'a'),'포지션 불일치');
+ other.position='tm';assert.equal(selectionStatus(d,other,false,'a'),'');
+ `);
 });

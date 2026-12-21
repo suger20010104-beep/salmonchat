@@ -53,8 +53,8 @@ test('legacy DO migration is one-time, retains existing data, refuses conflictin
 test('D1 reload preserves real authentication, attendance coins, tickets, and active chats',async()=>{
  const db=new LocalD1();try{
   const repo=new D1Store(db);await repo.load();let s=freshState();const env={MASTER_NICK:'master'};
-  const a=await authCommand(s,'signup',{nick:'연어1',password:'test-pass-1',relationship:'없음',position:'기타',appeal:'hello'},env,'ip1');
-  const b=await authCommand(s,'signup',{nick:'연어2',password:'test-pass-2',relationship:'없음',position:'기타',appeal:'hello'},env,'ip2');
+  const a=await authCommand(s,'signup',{nick:'연어1',password:'test-pass-1',relationship:'없음',position:'M',appeal:'hello'},env,'ip1');
+  const b=await authCommand(s,'signup',{nick:'연어2',password:'test-pass-2',relationship:'없음',position:'M',appeal:'hello'},env,'ip2');
   for(const [x,alias] of [[a,'새우'],[b,'고래']])await command(s,'master','alias',{id:x.id,alias,approve:true});
   await command(s,a.id,'attendance');await command(s,'master','grant',{member:a.id,type:'extend',quantity:1});
   const old=Date.now;Date.now=()=>Date.parse('2026-12-17T15:00:00Z');try{

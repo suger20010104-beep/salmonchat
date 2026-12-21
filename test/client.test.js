@@ -92,3 +92,15 @@ test('login, signup, password-reset fields allow four characters and avatars pre
  assert(document.getElementById('modal-root').innerHTML.includes('🐟'));
  `);
 });
+
+test('client gives readable backend connection errors instead of raw JSON parser failures',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ await a(`(async()=>{
+   fetch=async()=>({json:async()=>{throw new SyntaxError('Unexpected end of JSON input')}});
+   await assert.rejects(liveFetch('master-login',{nick:'master',password:'1234'}),/Pages Functions/);
+   assert.equal(liveConnected,false);
+   fetch=async()=>({json:async()=>({error:'SALMON_BACKEND 서비스 바인딩을 확인해 주세요.'})});
+   await assert.rejects(liveFetch('master-login',{nick:'master',password:'1234'}),/SALMON_BACKEND/);
+   assert.equal(liveConnected,false);
+ })()`);
+});

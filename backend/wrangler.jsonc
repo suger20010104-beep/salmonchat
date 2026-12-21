@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "salmon-chat",
+  "main": "../src/index.js",
+  "compatibility_date": "2026-12-19",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SALMON_STATE",
+        "class_name": "SalmonState"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "SalmonState"
+      ]
+    }
+  ],
+  "vars": {
+    "MASTER_NICK": "master"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "salmonchat",
+      "database_id": "525fba64-0346-4b1e-803c-760c1ab019c6",
+      "migrations_dir": "../migrations"
+    }
+  ],
+  "workers_dev": false,
+  "preview_urls": false
+}

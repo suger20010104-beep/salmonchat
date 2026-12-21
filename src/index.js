@@ -58,5 +58,6 @@ export default {async fetch(req,env){let url=new URL(req.url);if(url.pathname.st
  if(req.method==='POST'){const origin=req.headers.get('origin');if(origin!==url.origin||!req.headers.get('content-type')?.includes('application/json'))return json({error:'허용되지 않은 요청'},403);const len=Number(req.headers.get('content-length')||0);if(len>24000)return json({error:'요청이 너무 커요.'},413)}
  return env.SALMON_STATE.get(env.SALMON_STATE.idFromName('salmon-main-v1')).fetch(req)
  }
+ if(!env.ASSETS)return json({error:'Not found'},404);
  const asset=await env.ASSETS.fetch(req);let headers=new Headers(asset.headers);headers.set('X-Content-Type-Options','nosniff');headers.set('Referrer-Policy','same-origin');headers.set('X-Frame-Options','DENY');headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");return new Response(asset.body,{status:asset.status,statusText:asset.statusText,headers})
 }};

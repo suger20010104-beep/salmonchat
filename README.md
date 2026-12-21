@@ -1,68 +1,86 @@
-# 연어채팅 — Cloudflare Workers 배포용
+# 연어채팅 — Cloudflare Pages + 백엔드 Worker 배포용
 
-연어채팅의 실사용 연결을 위한 초기 서버 버전입니다. 기존 블랙·핑크 화면을 유지했으며, HTML 미리보기에서 사용하던 브라우저 공유 데이터 대신 Cloudflare D1 SQL 데이터베이스에 회원, 대화, 아이템, 코인과 게임 상태를 영구 저장합니다. Durable Object는 동시 요청 순서 제어 및 자정 자동 매칭/대화 만료 알림을 담당합니다.
+공개 주소는 기존 **https://salmonchat.pages.dev** 입니다. Pages는 웹 화면과 API 연결을 맡고, 별도의 비공개 Worker `salmon-chat`이 D1 데이터베이스 `salmonchat` 및 Durable Object를 사용해 로그인, 채팅, 자정 자동 매칭, 보상 등 기존 서버 기능을 수행합니다. Pages 프로젝트 단독 정적 배포로는 서버 기능이 동작하지 않습니다. 새 DB를 만들 필요는 없습니다.
 
-## 1. GitHub에 올리기
+## 1. GitHub 업데이트
 
-1. 이 ZIP 파일의 압축을 풉니다.
-2. GitHub에서 새 저장소를 만듭니다. 비공개(Private)를 추천합니다.
-3. 압축을 푼 폴더 **안의 파일과 폴더 전체**를 저장소의 최상위 폴더에 올립니다. wrangler.jsonc, package.json, package-lock.json, src/, public/, migrations/가 같은 위치에 있어야 합니다. GitHub의 Add file → Upload files로 올리거나 Git을 사용하세요.
-4. node_modules, .wrangler, .dev.vars는 업로드하지 않습니다. GitHub에 비밀번호나 Cloudflare API 토큰을 저장하지 마세요.
+1. ZIP 압축을 풀고 기존 GitHub 저장소 최상위에 파일과 폴더 구조를 유지해서 업로드합니다. 새 저장소를 만들 필요는 없습니다.
+2. 기존 파일은 덮어쓰고, 새 `backend/`, `functions/`, `public/_routes.json`, `public/_headers`가 들어갔는지 확인합니다. `wrangler.jsonc`는 **Pages용**으로 교체됐고, `backend/wrangler.jsonc`가 이제 Worker 설정입니다.
+3. `src/`, `public/`, `functions/`, `migrations/`, `backend/`, `package.json`이 저장소 최상위에 있어야 합니다. `functions/api/[[path]].js` 파일명의 대괄호를 바꾸지 마세요.
+4. node_modules, .wrangler, .dev.vars, 비밀번호/API 토큰을 GitHub에 올리지 마세요.
 
-## 2. Cloudflare 연결
+## 2. 백엔드 Worker 한 번 연결 (먼저 실행)
 
-**Cloudflare Pages의 정적 사이트가 아닌 Workers 프로젝트**를 생성합니다. 이 프로젝트는 서버 코드, D1 데이터베이스, Durable Object가 필요합니다.
+Cloudflare Pages에서 Durable Object 클래스를 직접 배포할 수 없으므로 같은 Cloudflare 계정에 별도 백엔드 Worker가 필요합니다. 이미 `salmon-chat` Worker가 있다면 새 Worker를 만들지 말고 그 Worker의 빌드 설정을 수정합니다. 동일한 D1을 두 Worker에서 동시에 사용하면 안 됩니다.
 
-1. Cloudflare 대시보드 → Workers & Pages → Create application에서 GitHub 저장소를 연결합니다. Git 저장소에서 가져오는 옵션을 선택합니다. 화면 이름은 업데이트에 따라 조금 달라질 수 있습니다.
-2. 저장소를 선택하고 다음 설정으로 진행합니다.
-   - Worker 이름: salmon-chat (wrangler.jsonc와 동일. 이미 쓰이는 이름이면 파일과 화면을 함께 변경)
-   - Production branch: main
-   - Root directory: 저장소 루트 (기본값)
-   - Build command: 비워두기 (번들링은 Wrangler가 수행)
-   - Deploy command: npx wrangler deploy
-   - Node.js: 22.19 이상 (.node-version 포함)
-3. D1 연결은 이미 wrangler.jsonc에 설정되어 있습니다.
-   - D1 데이터베이스 이름: salmonchat
-   - 데이터베이스 ID: 525fba64-0346-4b1e-803c-760c1ab019c6
-   - Binding: DB
-   - 위 DB가 Worker를 배포할 Cloudflare 계정에 존재하는지 확인하세요. 다른 계정 또는 다른 DB의 ID를 사용하면 배포/연결에 실패합니다.
-   - Deploy를 실행하면 Wrangler가 D1을 연결하고 Durable Object 클래스와 기존 migration을 유지합니다. 앱 첫 API 접속 시 `salmon_state_v1` 테이블을 자동으로 준비합니다. DB를 수동 생성하거나 SQL을 직접 입력할 필요는 없습니다. SQL 파일은 migrations/0001_salmon_state.sql로도 제공됩니다.
-   - 이미 기존 Worker를 운영 중이라면 새 Worker를 만들지 않고 기존 GitHub 저장소를 업데이트하세요. DB에 다른 앱의 데이터를 넣거나 동일한 D1을 두 Worker에서 동시에 사용하지 마세요.
-4. 배포 후 Worker의 Settings → Variables and Secrets에서 **Secret** 유형으로 아래 값을 추가합니다.
+1. Cloudflare → Workers & Pages → Create application → GitHub 저장소 연결(Workers 방식, Pages 아님).
+2. 기존 연어채팅 저장소를 선택한 뒤 아래 설정을 입력합니다.
+
+| 항목 | 설정값 |
+| --- | --- |
+| Worker 이름 | salmon-chat (하이픈 포함, 정확히) |
+| Git branch | main (실제 기본 브랜치에 맞춤) |
+| Root directory | backend |
+| Build command | 비워두기 |
+| Deploy command | npx wrangler deploy |
+| Node.js | 22.19 이상 (.node-version 포함) |
+
+3. Save and Deploy를 눌러 성공 여부를 확인합니다. `backend/wrangler.jsonc`에 D1 연결이 포함되어 있습니다.
+   - DB 이름: salmonchat
+   - DB ID: 525fba64-0346-4b1e-803c-760c1ab019c6
+   - D1 바인딩: DB
+   - Durable Object: SALMON_STATE / SalmonState (기존 v1 migration과 salmon-main-v1 이름 유지)
+4. **백엔드 Worker salmon-chat**을 선택하고 Settings → Variables and Secrets에서 Secret을 추가합니다.
    - 이름: MASTER_PASSWORD
-   - 값: 본인만 아는 비밀번호 (최소 4자, 보안을 위해 16자 이상의 길고 무작위인 비밀번호 권장)
-   - 기본 관리자 닉네임은 master입니다. 필요 시 wrangler.jsonc의 MASTER_NICK을 수정하세요.
-5. Secret이 적용된 배포가 활성화된 뒤 Worker URL을 열고 '마스터' 탭에서 로그인합니다. 비밀번호를 설정하기 전에는 마스터 로그인이 불가능합니다.
+   - 값: 원하는 비밀번호(최소 4자; 길고 무작위인 비밀번호 권장)
+   - Deploy를 눌러 적용합니다. 마스터 계정은 기본적으로 master입니다. 마스터 닉네임은 `backend/wrangler.jsonc`의 MASTER_NICK에서 관리합니다.
+   - 이전 Pages 프로젝트에 같은 Secret이 있어도 백엔드 Worker의 환경으로 전달되지 않습니다. 백엔드 Worker에 설정해야 합니다.
+5. 백엔드는 공개 workers.dev 주소와 preview URL을 비활성화한 API 전용 Worker입니다. 접속 주소는 아래 Pages 주소를 사용합니다.
 
-이후 연결된 GitHub main 브랜치의 변경 사항을 푸시하면 Workers Builds를 통해 새 버전을 배포할 수 있습니다. Worker 이름과 Durable Object 클래스/마이그레이션, D1 연결 정보는 데이터를 보존하기 위해 임의로 바꾸지 마세요.
+## 3. 기존 Pages 프로젝트 재배포
+
+1. Workers & Pages → 기존 Pages 프로젝트 **salmonchat**을 엽니다. 프로젝트를 삭제하지 않습니다.
+2. Settings → Builds & deployments에서 GitHub의 기존 저장소 연결을 유지하고 빌드 설정을 확인합니다.
+
+| 항목 | 설정값 |
+| --- | --- |
+| Production branch | main (실제 기본 브랜치에 맞춤) |
+| Framework preset | None |
+| Build command | 비워두기 |
+| Build output directory | public |
+| Root directory | 비워두기(저장소 최상위) |
+
+3. Deployments에서 최신 커밋을 재배포합니다. 백엔드가 먼저 배포되어 있어야 합니다. Pages 설정 파일에 다음 Production Service binding이 들어 있습니다.
+   - Variable name: SALMON_BACKEND
+   - Service: salmon-chat (백엔드 Worker)
+   - 별도의 D1 binding은 Pages에 추가하지 않아도 됩니다. Pages API 서비스 바인딩이 Worker로 연결되고 Worker가 DB에 접근합니다.
+   - 명령에 따라 설정이 관리되는 경우 대시보드의 Bindings는 읽기 전용일 수 있습니다. 배포 후 Production binding을 확인하세요. Preview에는 운영 DB를 보호하기 위해 서비스를 연결하지 않았습니다. **Production 주소**에서 로그인하세요.
+4. `https://salmonchat.pages.dev/api/state`를 열어 JSON 응답이 표시되는지 확인하세요. 비로그인 상태에는 빈 공개 상태가 표시되어야 합니다. 연결 오류가 뜬다면 백엔드 Worker 배포 상태와 Service binding 이름을 확인합니다.
+5. `https://salmonchat.pages.dev`에서 마스터 탭 → 아이디 master → 설정한 비밀번호를 입력합니다. 기존 계정/데이터는 동일한 D1과 서버 이름을 사용하여 유지됩니다.
+
+이후 GitHub main에 커밋을 올리면 Pages와 Worker 각각의 Git 연동 빌드가 실행됩니다. Worker의 Build watch paths를 제한한다면 backend/**뿐 아니라 src/**와 migrations/**도 포함하세요. 서비스 이름과 D1 ID, 기존 Durable Object 클래스/마이그레이션을 임의로 변경하지 마세요. 기능을 추가하기 위해 새 D1을 만들 필요는 없습니다. Worker DB의 `salmon_state_v1` 테이블은 최초 API 접속 때 자동 준비되며, 별도의 SQL 수동 입력은 필요 없습니다.
 
 공식 안내:
+- https://developers.cloudflare.com/pages/functions/bindings/#service-bindings
+- https://developers.cloudflare.com/pages/functions/wrangler-configuration/
 - https://developers.cloudflare.com/workers/ci-cd/builds/configuration/
-- https://developers.cloudflare.com/workers/static-assets/binding/
 - https://developers.cloudflare.com/durable-objects/api/alarms/
-- https://developers.cloudflare.com/d1/worker-api/d1-database/
-- https://developers.cloudflare.com/d1/reference/migrations/
 - https://developers.cloudflare.com/workers/configuration/secrets/
 
-### CLI로 배포하는 방법 (대시보드 대신 선택 사항)
+### CLI로 서버 배포 (대시보드 대신 선택)
 
-Node.js 22.19 이상을 설치한 뒤 프로젝트 폴더에서:
+프로젝트 최상위에서 Node.js 22.19 이상:
 
     npm ci
     npx wrangler login
-    npm run deploy
-    npx wrangler secret put MASTER_PASSWORD
+    npm run deploy:backend
+    npx wrangler secret put MASTER_PASSWORD --config backend/wrangler.jsonc
 
-비밀번호는 마지막 명령의 입력창에서 입력합니다. 소스 코드에는 넣지 않습니다. D1 스키마를 미리 적용하려면 배포 전에 `npx wrangler d1 migrations apply salmonchat --remote`를 실행할 수 있습니다. 앱도 동일한 테이블을 자동 준비하므로 필수는 아닙니다.
+비밀번호는 마지막 명령 입력창에서 넣습니다. Pages가 Git 연동된 프로젝트라면 기존 Pages의 재배포 방식 사용을 권장합니다. 필요에 따라 D1 스키마를 사전 준비하려면 `npx wrangler d1 migrations apply salmonchat --remote --config backend/wrangler.jsonc`를 실행할 수 있으나 필수는 아닙니다.
 
-### 로컬 실행
+### 로컬 개발
 
-.dev.vars.example을 복사해 .dev.vars를 만들고 MASTER_PASSWORD 값을 변경합니다.
-
-    npm ci
-    npm run dev
-
-터미널에 표시된 localhost 주소를 엽니다. public/index.html만 직접 열면 /api 서버가 없으므로 작동하지 않습니다. 로컬 실행은 원격 D1이 아닌 로컬 테스트 DB를 기본 사용합니다. 이전 단일 HTML 미리보기의 회원·코인은 자동 이전되지 않습니다. 최초의 새 D1은 빈 상태에서 시작합니다.
+`backend/.dev.vars.example`을 복사하여 `backend/.dev.vars`를 만들고 비밀번호를 설정합니다. 프로젝트 최상위에서 `npm ci` 다음 `npm run dev`를 실행합니다(여러 Wrangler 구성의 Pages+Worker 로컬 실행은 플랫폼의 실험적 기능). 별도 터미널을 사용하려면 서버의 `npm run dev:backend`와 `npx wrangler pages dev public --service SALMON_BACKEND=salmon-chat`를 각각 실행하세요. 로컬 개발은 원격 D1이 아닌 로컬 테스트 DB를 사용합니다. public/index.html만 직접 열면 서버 API가 작동하지 않습니다.
 
 ## 화면 및 기기 간 로그인 (반응형 업데이트)
 
@@ -97,7 +115,7 @@ Node.js 22.19 이상을 설치한 뒤 프로젝트 폴더에서:
 - 실제 이전 전에 운영 중인 데이터의 백업을 확보하고 배포 후 D1의 테이블 및 행이 생성되는지, 기존 계정과 코인, 활성 대화가 보존되는지 확인하세요. D1 콘솔에서 `SELECT COUNT(*) FROM salmon_state_v1;`로 저장 레코드 수를 확인할 수 있습니다. D1에는 비밀번호 원문이 아니라 해시/솔트가 저장되며, 서버에 의해서만 접근되어야 합니다. 운영 DB의 값을 콘솔에서 직접 편집하지 마세요.
 - 기존과 같은 24/48시간 및 종료 후 12시간 삭제 정책을 앱에서 적용합니다. D1의 백업/복구에 남는 데이터는 별도의 보존 정책을 검토하세요.
 
-## 3. 배포 후 실제 운영 전 확인
+## 4. 배포 후 실제 운영 전 확인
 
 - 서로 다른 브라우저 프로필 또는 두 기기로 같은 회원 아이디·비밀번호로 각각 로그인, 프로필·승인 상태·코인·아이템 확인. 한 기기 로그아웃 후 다른 기기 로그인 유지 확인.
 - 320px 정도의 좁은 모바일, 일반 휴대폰, 태블릿, PC 및 가로 화면에서 UI와 터치 조작을 확인. 모바일에서 로고/게임 카드를 길게 눌러 메뉴가 뜨지 않는지 확인하되 입력창의 붙여넣기는 유지되는지 확인.
@@ -123,7 +141,7 @@ Node.js 22.19 이상을 설치한 뒤 프로젝트 폴더에서:
 - 홈 화면의 출석하기 버튼을 눌러 하루 한 번 10코인을 획득할 수 있습니다. 로그인 자체만으로 자동 지급하지 않습니다.
 - 계정별 날짜/횟수/출석 정보는 D1에 보존되고 모든 기기에서 공유됩니다. 중복 클릭·새로고침·재로그인으로 일일 지급 또는 횟수를 중복 처리할 수 없습니다. 업데이트 전의 일일 사용 기록은 없는 상태로 기능이 시작됩니다.
 
-## 4. 기능 및 보상
+## 5. 기능 및 보상
 
 - 목·금·토 21시 사전 신청 및 금·토·일 자정 자동 매칭/00~09시 실시간 매칭, 마스터 가입 승인, 익명 닉네임, 토요일 3지선다 매칭
 - 24시간 채팅, 동의 시 총 48시간 연장, 종료 12시간 후 미저장 대화 제거, 개인 저장 최대 5개
@@ -134,7 +152,7 @@ Node.js 22.19 이상을 설치한 뒤 프로젝트 폴더에서:
 - 블록·오목 회원 대결: 서버가 승리 여부와 30코인 보상을 결정
 - 각 게임은 서버가 실제 명령을 수행하며, 사용자 브라우저가 제출한 점수나 승리 플래그를 신뢰하지 않음
 
-## 5. 보안 및 운영 참고
+## 6. 보안 및 운영 참고
 
 마스터도 비밀번호 원문이나 해시를 보지 못하고 재설정만 할 수 있습니다. 비밀번호는 솔트와 PBKDF2로 저장하고, 로그인은 HttpOnly/Secure/SameSite 쿠키를 사용합니다. 마스터 비밀번호는 환경 시크릿으로 관리됩니다.
 
@@ -142,10 +160,11 @@ Node.js 22.19 이상을 설치한 뒤 프로젝트 폴더에서:
 
 개인정보와 익명 채팅을 운영하는 서비스인 만큼, 실제 공개 전 이용 안내·개인정보 처리와 보존정책, 계정 관리, 신고 및 차단 기능 등 추가 운영 정책을 마련하고, 접근 권한·백업·사용량·보안을 검토하세요. 이 버전은 완전한 보안 감사 또는 부하 시험을 받은 것은 아닙니다.
 
-## 6. 검증
+## 7. 검증
 
     npm test
     npm run check
-    npx wrangler deploy --dry-run
+    npx wrangler deploy --dry-run --config backend/wrangler.jsonc
+    npx wrangler pages functions build functions --project-directory . --outdir /tmp/salmon-pages-build
 
-기존 25개 테스트 및 최소 4자 비밀번호·한 글자/이모지 닉네임·이모지 아바타/UI 입력 테스트를 포함한 총 27개 테스트 통과. D1 테스트는 Node SQLite 기반 D1 호환 테스트 어댑터로 진행되었으며 실제 Cloudflare D1 네트워크가 필요 없는 검증입니다. Wrangler dry-run에서 env.DB (salmonchat) 연결 설정 및 Worker 번들 확인 완료. 현재 제작 환경의 네트워크 인터페이스 제한으로 wrangler dev 실행은 확인하지 못했으므로 실제 Cloudflare 배포 후 3번 항목을 확인해야 합니다. Cloudflare 계정에 실제 배포하거나 GitHub 저장소에 업로드한 상태가 아닙니다. 두 기기 로그인/저장 상태 복원, 터치 이벤트, KST 매칭 경계, 자정 처리 및 토요일 질문, 일요일부터 시작하는 24/48시간 대화, 이전 방의 요청 차단, 일일 출석/게임 횟수 테스트를 추가했습니다. 실제 Cloudflare Alarm 발동은 운영 환경에서 확인이 필요하며, 이 환경에는 실행 가능한 Chromium 바이너리가 없어 실제 해상도별 브라우저 렌더링과 iOS/Android 기기 테스트는 하지 못했습니다.
+기존 27개 테스트와 Pages API 서비스 바인딩 전달/응답 오류·설정 검증 4개, 총 31개 테스트가 통과했습니다. D1 테스트는 Node SQLite 기반 D1 호환 테스트 어댑터로 진행되었으며 실제 Cloudflare D1 네트워크가 필요 없는 검증입니다. Wrangler dry-run에서 env.DB (salmonchat) 연결 설정 및 Worker 번들 확인 완료. Pages Functions 컴파일과 정적 헤더 규칙 검사도 성공했습니다. 현재 제작 환경의 네트워크 인터페이스 제한으로 wrangler dev 실행은 확인하지 못했으므로 실제 Cloudflare 배포 후 4번 항목을 확인해야 합니다. Cloudflare 계정에 실제 배포하거나 GitHub 저장소에 업로드한 상태가 아닙니다. 두 기기 로그인/저장 상태 복원, 터치 이벤트, KST 매칭 경계, 자정 처리 및 토요일 질문, 일요일부터 시작하는 24/48시간 대화, 이전 방의 요청 차단, 일일 출석/게임 횟수 테스트를 추가했습니다. 실제 Cloudflare Alarm 발동은 운영 환경에서 확인이 필요하며, 이 환경에는 실행 가능한 Chromium 바이너리가 없어 실제 해상도별 브라우저 렌더링과 iOS/Android 기기 테스트는 하지 못했습니다.

@@ -238,3 +238,26 @@ test('2048 tile bonus adds 50 once per completed number round; existing score re
  await command(d,a,'solo-action',{game:'number',roundId:second.roundId,action:'finish',highest:2048,score:10000});
  assert.equal(second.settlement.bonusCoins,0);assert.equal(second.settlement.coins,0);assert.equal(E.coinBalance(d,a),160);
 });
+
+test('four-character passwords and single-character/emoji nicknames work across signup, login, approval and reset',async()=>{
+ const d=freshState(),env={MASTER_NICK:'master',MASTER_PASSWORD:'8351'},bio={relationship:'없음',position:'기타',appeal:'안녕'};
+ await assert.rejects(authCommand(d,'master-login',{nick:'master',password:'123'}, {...env,MASTER_PASSWORD:'123'},'master-invalid'),/4자 이상/);
+ const admin=await authCommand(d,'master-login',{nick:'master',password:'8351'},env,'master-good');
+ assert.equal(authenticate(d,await digest(admin.token)),'master');
+ await assert.rejects(authCommand(d,'signup',{nick:'연',password:'123',...bio},env,'wrong-length'),/4~80자/);
+ await assert.rejects(authCommand(d,'signup',{nick:' ',password:'1234',...bio},env,'blank-nick'));
+ const a=await authCommand(d,'signup',{nick:'연',password:'4821',...bio},env,'member-a');
+ const b=await authCommand(d,'signup',{nick:'👩🏽‍🚀',password:'abcd',...bio},env,'member-b');
+ await assert.rejects(authCommand(d,'signup',{nick:'👩🏽‍🚀',password:'1234',...bio},env,'duplicate'));
+ await command(d,'master','alias',{id:a.id,alias:'🐟',approve:true});
+ await command(d,'master','alias',{id:b.id,alias:'달',approve:true});
+ assert.equal(project(d,a.id).state.users[0].alias,'🐟');
+ await assert.rejects(command(d,a.id,'password',{old:'4821',password:'123'}),/4~80자/);
+ await command(d,a.id,'password',{old:'4821',password:'4822'});
+ await command(d,'master','password',{id:b.id,password:'4682'});
+ const restored=normalizeState(JSON.parse(JSON.stringify(d)));
+ for(const [account,nick,password] of [[a,'연','4822'],[b,'👩🏽‍🚀','4682']]){
+   const login=await authCommand(restored,'login',{nick,password},env,'fresh-device-'+account.id);
+   assert.equal(login.id,account.id)
+ }
+});

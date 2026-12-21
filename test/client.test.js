@@ -73,3 +73,22 @@ test('number game reward table and tile achievement status include 50-coin bonus
  assert(numberBonusText({highest:4096,status:'finished',settlement:{bonusCoins:50}}).includes('지급 완료'));
  assert.equal(calculateGameReward('number',{score:10000,highest:4096}),160);`);
 });
+
+test('login, signup, password-reset fields allow four characters and avatars preserve full emoji graphemes',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`assert(app.innerHTML.includes('minlength="4"'));
+ assert(!app.innerHTML.includes('minlength="8"'));
+ for(const kind of ['signup','master','login']){
+  authTab=kind;let html=renderAuth(read());assert(html.includes('minlength="4"'));assert(html.includes('minlength="1"'));
+  if(kind==='signup'){assert(html.includes('4자 이상 입력'));assert(html.includes('🐟'))}
+ }
+ assert(avatar('연').includes('>연</div>'));
+ assert(avatar('🐟').includes('>🐟</div>'));
+ assert(avatar('👩🏽‍🚀').includes('>👩🏽‍🚀</div>'));
+ passwordDialog({id:'a',nick:'🐟'},true);
+ assert(document.getElementById('modal-root').innerHTML.includes('minlength="4"'));
+ aliasDialog({id:'a',nick:'연'},true);
+ assert(document.getElementById('modal-root').innerHTML.includes('minlength="1"'));
+ assert(document.getElementById('modal-root').innerHTML.includes('🐟'));
+ `);
+});

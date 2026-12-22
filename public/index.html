@@ -284,6 +284,12 @@ input,textarea,select{min-width:0;max-width:100%}
  .spider-lobby-common{font-size:11px}
 }
 
+/* Personal weekly purchase stock (not inventory). */
+.shop-stock-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin-bottom:9px}
+.shop-stock-row .gift-scope{margin:0;min-height:0}
+.shop-stock{font-size:11px;color:var(--muted);white-space:nowrap}
+.shop-stock strong{color:var(--accent);font-variant-numeric:tabular-nums;font-weight:750}
+.shop-stock.sold-out strong{color:var(--muted)}
 </style></head>
 <body><div id="app"></div><div id="modal-root"></div><div class="toast" id="toast" role="status"></div>
 <div id="live-connection" hidden style="position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:8px;text-align:center;background:#7c304e;color:white;font-size:13px">서버에 연결할 수 없어요. 다시 연결하는 중입니다.</div>

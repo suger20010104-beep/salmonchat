@@ -402,3 +402,41 @@ test('Spider server completes mixed runs on easy/normal and same-suit runs on ha
   await command(d,a,'solo-action',{game:'spider',roundId:g.roundId,action:'finish'});assert.equal(E.coinBalance(d,a),before+reward);
  }
 });
+
+test('weekly shop caps each item and each account at two purchases, with no debit on rejection and Monday KST refill',async()=>{
+ const {d,a,b}=await setup(),old=Date.now;
+ const boundary=Date.parse('2026-12-21T00:00:00+09:00');
+ try{
+  Date.now=()=>boundary-1;
+  for(const id of [a,b])E.coinChange(d,id,10000,'test');
+  const buy=(id,type)=>command(d,id,'buy',{type,price:E.coinPrice(d,type)});
+  // Include a genuine pre-update purchase already present in persistent logs.
+  E.giftChange(d,a,'extend',1,'구매',boundary-2);
+  await buy(a,'extend');
+  const snapshot=structuredClone(d);
+  await assert.rejects(buy(a,'extend'),e=>e.status===409&&e.message.includes('이번 주 구매 한도'));
+  assert.deepEqual(d,snapshot);
+  await buy(a,'identity');await buy(a,'identity');await assert.rejects(buy(a,'identity'),/이번 주 구매 한도/);
+  await buy(b,'extend');await buy(b,'extend');await assert.rejects(buy(b,'extend'),/이번 주 구매 한도/);
+  // Consuming, restoring and master gifting items must not change purchase count.
+  E.giftChange(d,a,'extend',-1,'사용');
+  await command(d,'master','grant',{member:a,type:'extend',quantity:3});
+  E.giftChange(d,a,'extend',1,'반환');
+  for(let i=0;i<105;i++)E.giftChange(d,a,'font',1,'지급');
+  assert.equal(project(d,a).state.giftLogs.length,100);
+  let personal=project(d,a).state.weeklyPurchases;
+  assert.deepEqual(Object.keys(personal),[a]);assert.equal(personal[a].counts.extend,2);assert.equal(personal[a].counts.identity,2);assert.equal(personal[a].counts.font,0);
+  assert.deepEqual(project(d,null).state.weeklyPurchases,{});
+  assert.deepEqual(project(d,'master').state.weeklyPurchases,{});
+  await assert.rejects(buy(a,'extend'),/이번 주 구매 한도/);
+  // Monday boundary, including persisted item inventory.
+  const held=E.countGift(d,a,'extend'),balance=E.coinBalance(d,a);
+  Date.now=()=>boundary;
+  assert.equal(E.kstWeekStart(),boundary);assert.equal(project(d,a).state.weeklyPurchases[a].counts.extend,0);assert.equal(project(d,b).state.weeklyPurchases[b].counts.extend,0);
+  assert.equal(E.countGift(d,a,'extend'),held);assert.equal(E.coinBalance(d,a),balance);
+  for(let type of Object.keys(E.GIFT_TYPES)){await buy(a,type);await buy(a,type);await assert.rejects(buy(a,type),/이번 주 구매 한도/)}
+  assert.equal(E.countGift(d,a,'extend'),held+2);
+  Date.now=()=>boundary+7*24*E.H;
+  assert(Object.values(E.weeklyPurchases(d,a).counts).every(n=>n===0));
+ }finally{Date.now=old}
+});

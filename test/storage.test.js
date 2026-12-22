@@ -68,3 +68,22 @@ test('D1 reload preserves real authentication, attendance coins, tickets, and ac
   }finally{Date.now=old}
  }finally{db.close()}
 });
+
+test('weekly shop limit survives D1 reload and failed batch does not consume stock or coins',async()=>{
+ const db=new LocalD1(),old=Date.now;
+ try{
+  const repo=new D1Store(db);await repo.load();let s=freshState();
+  const member=await authCommand(s,'signup',{nick:'주간상점',password:'test-pass-4',relationship:'없음',position:'M',appeal:'hello'},{},'ip');
+  await command(s,'master','alias',{id:member.id,alias:'연어',approve:true});s.coins[member.id]=1000;
+  const buy=state=>command(state,member.id,'buy',{type:'theme',price:80});
+  const boundary=Date.parse('2026-12-21T00:00:00+09:00');Date.now=()=>boundary-1;
+  await buy(s);await repo.save(s);
+  let persisted=await new D1Store(db).load();await buy(persisted);
+  db.failAt=1;await assert.rejects(repo.save(persisted),/simulated D1 failure/);
+  db.failAt=null;const recovered=new D1Store(db);persisted=await recovered.load();
+  assert.equal(persisted.coins[member.id],920);assert.equal(persisted.gifts[member.id].theme,1);
+  await buy(persisted);await recovered.save(persisted);
+  let reloaded=await new D1Store(db).load();assert.equal(reloaded.coins[member.id],840);assert.equal(reloaded.gifts[member.id].theme,2);await assert.rejects(buy(reloaded),/이번 주 구매 한도/);
+  Date.now=()=>boundary;await buy(reloaded);assert.equal(reloaded.coins[member.id],760);assert.equal(reloaded.gifts[member.id].theme,3);
+ }finally{Date.now=old;db.close()}
+});

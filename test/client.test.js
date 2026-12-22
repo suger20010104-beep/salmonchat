@@ -236,3 +236,15 @@ test('Spider entry and replay display all rules before consuming a daily play',a
  spiderSession.status='paused';html=spiderGameScreen(d,u);assert(html.includes('계속하기'));assert(!html.includes('난이도별 규칙'));
  `);
 });
+
+test('shop shows personal stock separately from inventory, disables only exhausted items, and refills at Monday KST',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`let d=initial(),u={id:'a',nick:'A',status:'approved'};d.users=[u];d.coins.a=10000;d.gifts.a={extend:7};const boundary=Date.parse('2026-12-21T00:00:00+09:00');
+ d.clockOffset=boundary-1000-Date.now()-serverClockOffset;d.weeklyPurchases.a={start:boundary-7*DAY,counts:{extend:2,identity:1}};
+ assert.equal(weeklyItemRemaining(d,'a','extend'),0);assert.equal(weeklyItemRemaining(d,'a','identity'),1);assert.equal(weeklyItemRemaining(d,'a','font'),2);
+ let html=memberShop(d,u);assert(html.includes('매주 월요일 00:00'));assert(html.includes('보유 7개'));assert(html.includes('0/2개'));assert(html.includes('1/2개'));assert(html.includes('2/2개'));assert(html.includes('이번 주 품절'));
+ assert.match(html,/data-action="coin-buy"[^>]*data-type="extend" disabled/);assert(!/data-action="coin-buy"[^>]*data-type="identity" disabled/.test(html));
+ d.clockOffset=boundary+1000-Date.now()-serverClockOffset;
+ html=memberShop(d,u);assert(!html.includes('이번 주 품절'));assert.equal(weeklyItemRemaining(d,'a','extend'),2);assert(html.includes('보유 7개'));
+ `);
+});

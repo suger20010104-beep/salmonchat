@@ -290,6 +290,56 @@ input,textarea,select{min-width:0;max-width:100%}
 .shop-stock{font-size:11px;color:var(--muted);white-space:nowrap}
 .shop-stock strong{color:var(--accent);font-variant-numeric:tabular-nums;font-weight:750}
 .shop-stock.sold-out strong{color:var(--muted)}
+/* Monday anonymous community board */
+.board-layout{display:grid;gap:16px;max-width:850px;margin:0 auto}
+.board-home,.board-gate{display:grid;gap:12px}
+.board-home .spread,.board-gate .spread{flex-wrap:wrap;gap:10px}
+.board-gate .row{flex:1;min-width:0}
+.board-gate h2{font-size:18px}
+.board-gate .subtitle{margin-top:5px;font-size:12px;line-height:1.45}
+.board-note{margin:0;color:var(--muted);font-size:12px;line-height:1.6}
+.board-feed{display:grid;gap:0}
+.board-feed-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.board-feed-heading h2{font-size:18px}
+.board-feed-heading h2 span{margin-left:4px;color:var(--accent);font-size:14px;font-weight:700}
+.board-post{min-width:0;display:grid;gap:12px;padding:18px 0;border-bottom:1px solid var(--line)}
+.board-post:last-of-type{border-bottom:0}
+.board-post-meta{display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0}
+.board-post-meta .row{flex-wrap:wrap;gap:7px;min-width:0}
+.board-anon-icon{display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--panel2);border:1px solid var(--line);color:var(--accent);flex:none}
+.board-anon-icon .icon{width:14px;height:14px}
+.board-post-meta strong{font-size:13px}
+.board-post-meta time{color:var(--muted);font-size:11px}
+.board-own{color:var(--accent);font-size:10px;white-space:nowrap}
+.board-post-message{margin:0;color:var(--ink);font-size:14px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+.board-feed>.btn{margin-top:13px}
+.board-empty{min-height:170px;text-align:center}
+#board-message{min-height:134px;resize:vertical;line-height:1.55}
+.board-compose-meta{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted);line-height:1.4}
+@media(max-width:700px){.board-layout{gap:12px}.board-post{padding:14px 0;gap:9px}.board-post-meta time{font-size:10px}.board-gate .gift-emblem{width:36px;height:36px}.board-gate h2{font-size:16px}}
+
+/* Biweekly anonymous swipe cards — themed, mouse and touch */
+.swipe-layout{max-width:640px;margin:0 auto;display:grid;gap:14px;min-width:0}
+.swipe-home{margin-bottom:12px}
+.swipe-play,.swipe-result{display:grid;gap:14px;min-width:0}
+.swipe-play{overflow:hidden}
+.swipe-progress{height:5px;background:var(--line);border-radius:999px;overflow:hidden}
+.swipe-progress span{display:block;height:100%;background:var(--accent);border-radius:inherit}
+.swipe-card{position:relative;display:grid;gap:20px;padding:24px;background:var(--panel2);border:1px solid var(--accent);border-radius:22px;min-height:260px;touch-action:pan-y;user-select:none;-webkit-user-select:none;cursor:grab;will-change:transform;overflow-wrap:anywhere}
+.swipe-card:active{cursor:grabbing}
+.swipe-card-head{display:flex;gap:14px;align-items:center}
+.swipe-card-head h2{margin:0 0 4px}
+.swipe-bio{margin:0;display:grid;gap:14px}
+.swipe-bio div{display:grid;gap:6px;border-top:1px solid var(--line);padding-top:10px}
+.swipe-bio dt{font-size:11px;color:var(--muted)}
+.swipe-bio dd{margin:0;font-size:15px;line-height:1.55;white-space:pre-wrap}
+.swipe-bio .swipe-position{font-size:24px;font-weight:800;color:var(--accent)}
+.swipe-stamp{position:absolute;top:20px;right:20px;padding:9px 15px;background:var(--panel);border:2px solid var(--accent);color:var(--accent);border-radius:9px;font-weight:800;opacity:0;pointer-events:none}
+.swipe-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.swipe-actions .btn{min-height:48px;touch-action:manipulation}
+.swipe-result p{margin:0;line-height:1.6;overflow-wrap:anywhere}
+@media(max-width:700px){.swipe-card{padding:16px;gap:16px;min-height:220px}.swipe-bio{gap:9px}.swipe-bio div{padding-top:8px}.swipe-bio dd{font-size:14px}.swipe-play{padding:14px}.swipe-layout{gap:10px}}
+
 </style></head>
 <body><div id="app"></div><div id="modal-root"></div><div class="toast" id="toast" role="status"></div>
 <div id="live-connection" hidden style="position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:8px;text-align:center;background:#7c304e;color:white;font-size:13px">서버에 연결할 수 없어요. 다시 연결하는 중입니다.</div>

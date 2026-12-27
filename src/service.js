@@ -6,7 +6,7 @@ const randomToken=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const equal=(a,b)=>{if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0};
 export async function hashPassword(p,salt=randomToken()){const key=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveBits']);let hash=hex(await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256));return {passwordSalt:salt,passwordHash:hash}}
 export function freshState(){return {...E.initial(),users:[],sessions:{},loginLimits:{},solos:{},pvp:{queue:[],matches:[]},revision:0}}
-export function normalizeState(d){d.sessions??={};d.queueSlot??=null;d.queueBatchPending??=false;d.dailyUsage??={};d.loginLimits??={};d.solos??={};d.pvp??={queue:[],matches:[]};d.revision??=0;d.dayMode='real';d.clockOffset=0;return d}
+export function normalizeState(d){d.sessions??={};d.queueSlot??=null;d.queueBatchPending??=false;d.dailyUsage??={};d.boardPosts??=[];d.swipeStart??=null;d.swipeRound??=null;d.loginLimits??={};d.solos??={};d.pvp??={queue:[],matches:[]};d.revision??=0;d.dayMode='real';d.clockOffset=0;return d}
 export class ApiError extends Error{constructor(message,status=400){super(message);this.status=status}}
 const fail=(msg,status=400)=>{throw new ApiError(msg,status)}, check=(ok,msg='현재 실행할 수 없어요.',status=400)=>{if(!ok)fail(msg,status)};
 const text=(v,max,min=1)=>{check(typeof v==='string','입력값을 확인해 주세요.');let s=v.trim();check(s.length>=min&&s.length<=max,'입력 길이를 확인해 주세요.');return s};
@@ -45,7 +45,14 @@ export function maintain(d,id=null,t=Date.now()){let changed=E.clean(d,t);change
  if(id&&id!=='master'){if(d.solos[id])changed=advanceSolo(d,id,d.solos[id],t)||changed;changed=E.pvpTouch(d.pvp,d,id,t)||changed}
  for(let m of d.pvp.matches){if(m.status==='playing'&&m.players.every(p=>t-m.seen[p]>=E.PVP_TIMEOUT)){E.pvpFinish(m,null,'양측 접속 종료',t);changed=true}if(m.status==='finished'&&!m.settled)changed=E.pvpSettle(d,m)||changed}
  return changed}
-export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0,users:[],rooms:[],queue:[],queueSlot:null,dailyUsage:{},weeklyPurchases:{},saves:{},gifts:{},giftLogs:[],priorityRequests:[],saturdayQuestion:id?d.saturdayQuestion:null,saturdayAnswers:{},coins:{},coinPrices:d.coinPrices,coinPriceDefaultsVersion:1,coinLogs:[],miniGameResults:[]};let pvp={queue:[],matches:[]},solo=null;
+// The board preserves posts across weeks, but never exposes their author IDs,
+ // signup names or chat aliases in any audience's API projection.
+function boardProjection(d,id){
+ if(id!=='master'&&E.user(d,id)?.status!=='approved')return [];
+ return (d.boardPosts||[]).map(p=>({id:p.id,message:p.message,createdAt:p.createdAt,canDelete:id==='master'||p.authorId===id}));
+}
+export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0,users:[],rooms:[],boardPosts:[],queue:[],queueSlot:null,dailyUsage:{},weeklyPurchases:{},saves:{},gifts:{},giftLogs:[],priorityRequests:[],saturdayQuestion:id?d.saturdayQuestion:null,saturdayAnswers:{},coins:{},coinPrices:d.coinPrices,coinPriceDefaultsVersion:1,coinLogs:[],miniGameResults:[]};let pvp={queue:[],matches:[]},solo=null;
+ base.boardPosts=boardProjection(d,id);base.swipe=E.swipeProjection(d,id);
  if(id==='master'){Object.assign(base,{users:d.users.map(publicUser),rooms:d.rooms.map(r=>safeRoom(r,id,true)),queue:d.queue,queueSlot:d.queueSlot,gifts:d.gifts,giftLogs:d.giftLogs.slice(0,200),priorityRequests:d.priorityRequests,saturdayAnswers:d.saturdayAnswers,coins:d.coins,coinLogs:d.coinLogs.slice(0,100)})}
  else if(id){let u=E.user(d,id);if(u){base.users.push(publicUser(u));const canPick=E.canUseDesignated(d,u);let related=new Set();for(const m of d.pvp.matches.filter(m=>m.players.includes(id)))for(const p of m.players)related.add(p);
  for(const other of d.users){if(other.id===id||other.status!=='approved'||!canPick&&!related.has(other.id))continue;base.users.push({id:other.id,nick:other.alias,alias:other.alias,status:'approved',busy:!!E.active(d,other.id),priorityPending:!!E.pendingPriority(d,other.id),...(canPick?{relationship:other.relationship,position:other.position,appeal:other.appeal}:{})})}
@@ -67,11 +74,24 @@ export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0
 }
 export async function command(d,id,cmd,v={}){
  const master=id==='master',u=E.user(d,id);let r=u&&E.active(d,id);check(master||u,'로그인이 필요해요.',401);
+ if(cmd==='board-delete'){
+  check(master||u?.status==='approved','승인된 회원만 이용할 수 있어요.',403);
+  const post=(d.boardPosts||[]).find(p=>p.id===v.id);
+  check(post&&(master||post.authorId===id),'삭제할 수 없는 코멘트예요.',403);
+  d.boardPosts=d.boardPosts.filter(p=>p.id!==post.id);
+  return {message:'코멘트를 삭제했어요.'};
+ }
  if(cmd==='profile'){check(u,'회원만 수정할 수 있어요.');Object.assign(u,cleanBio(v));return {message:'자기소개서를 저장했어요.'}}
  if(cmd==='password'){let target=master?E.user(d,v.id):u;check(target,'회원을 찾을 수 없어요.');if(!master){let p=await hashPassword(typeof v.old==='string'?v.old.slice(0,80):'',target.passwordSalt);check(equal(p.passwordHash,target.passwordHash),'기존 비밀번호가 올바르지 않아요.')}Object.assign(target,await hashPassword(password(v.password)));if(master)revoke(d,target.id);return {message:'비밀번호를 변경했어요.'}}
  if(master){
+  if(cmd==='swipe-schedule'){
+   const t=Date.now(),start=E.swipeDateStart(v.date);
+   check(start!==null&&start>t,'목·금·토 중 아직 21시가 지나지 않은 날짜를 선택해 주세요. (한국시간)');
+   check(E.swipeSchedule(d,t).phase!=='open','진행 중인 이벤트는 변경할 수 없어요.',409);
+   d.swipeStart=start;return {message:'스와이핑 이벤트 날짜를 등록했어요. 지정한 날 21시에 한 번만 열립니다.'};
+  }
   if(cmd==='alias'){let t=E.user(d,v.id),alias=text(v.alias,30);check(t&&!d.users.some(x=>x.id!==t.id&&x.alias?.toLowerCase()===alias.toLowerCase()),'이미 사용 중인 익명 닉네임이거나 회원이 없어요.');t.alias=alias;if(v.approve===true)t.status='approved';for(const ar of E.activeRooms(d,t.id))ar.aliases[t.id]=alias;return {message:'회원 정보를 저장했어요.'}}
-  if(cmd==='delete'){let t=E.user(d,v.id);check(t,'회원을 찾을 수 없어요.');for(const ar of E.activeRooms(d,t.id))E.endRoom(d,ar,Date.now(),'회원 탈퇴');E.pvpLeaveState(d.pvp,t.id,'회원 탈퇴');revoke(d,t.id);d.users=d.users.filter(x=>x.id!==t.id);d.queue=d.queue.filter(x=>x!==t.id);delete d.saves[t.id];delete d.gifts[t.id];delete d.coins[t.id];delete d.solos[t.id];delete d.dailyUsage[t.id];for(let a of Object.values(d.saturdayAnswers))delete a[t.id];for(let q of d.priorityRequests)if(q.userId===t.id&&q.status==='pending')q.status='cancelled';return {message:'탈퇴 처리했어요.'}}
+  if(cmd==='delete'){let t=E.user(d,v.id);check(t,'회원을 찾을 수 없어요.');for(const ar of E.activeRooms(d,t.id))E.endRoom(d,ar,Date.now(),'회원 탈퇴');E.pvpLeaveState(d.pvp,t.id,'회원 탈퇴');revoke(d,t.id);d.users=d.users.filter(x=>x.id!==t.id);d.queue=d.queue.filter(x=>x!==t.id);delete d.saves[t.id];delete d.gifts[t.id];delete d.coins[t.id];delete d.solos[t.id];delete d.dailyUsage[t.id];for(const post of d.boardPosts||[])if(post.authorId===t.id)post.authorId=null;for(let a of Object.values(d.saturdayAnswers))delete a[t.id];for(let q of d.priorityRequests)if(q.userId===t.id&&q.status==='pending')q.status='cancelled';return {message:'탈퇴 처리했어요.'}}
   if(cmd==='grant'){let t=E.user(d,v.member);check(t&&Object.hasOwn(E.GIFT_TYPES,v.type)&&E.grantGift(d,t,v.type,integer(v.quantity,1,99)),'승인 회원과 수량을 확인하세요.');return {message:'아이템을 지급했어요.'}}
   if(cmd==='prices'){let p={};for(const k of Object.keys(E.GIFT_TYPES)){if(v[k]!==null&&v[k]!==''&&v[k]!==undefined)p[k]=integer(Number(v[k]),1,1000000)}d.coinPrices=p;return {message:'상점 가격을 저장했어요.'}}
   if(cmd==='question'){let q=text(v.text,200),opts=Array.isArray(v.options)?v.options.map(x=>text(x,80)):[];check(opts.length===3&&new Set(opts.map(s=>s.toLowerCase())).size===3,'서로 다른 세 선택지를 입력하세요.');if(!d.saturdayQuestion||d.saturdayQuestion.text!==q||d.saturdayQuestion.options.some((x,i)=>x!==opts[i])){d.saturdayQuestion={id:E.uid(),text:q,options:opts,updatedAt:Date.now()};if(E.isSaturday(d))d.queue=[]}return {message:'토요일 질문을 등록했어요.'}}
@@ -81,6 +101,22 @@ export async function command(d,id,cmd,v={}){
  check(!master&&u?.status==='approved','승인된 회원만 이용할 수 있어요.',403);
  if(['message','identity-request','identity-accept','identity-decline','extend-request','extend-accept','extend-decline','leave'].includes(cmd)){r=E.activeRooms(d,id).find(room=>room.id===v.roomId);check(r&&Date.now()<r.expires,'해당 대화가 종료되었거나 접근할 수 없어요. 대화방을 다시 확인해 주세요.',409)}
  switch(cmd){
+ case 'swipe-vote':{
+  const t=Date.now();
+  E.ensureSwipeRound(d,t);
+  check(E.swipeVote(d,id,v.token,v.start,v.liked,t),'투표 시간이 지났거나 이미 선택한 카드 또는 매칭 신청 조건을 확인해 주세요.',409);
+  return {};
+ }
+ case 'board-post':{
+  const t=Date.now();
+  check(E.dayIdx(t)===1,'코멘트는 한국시간 월요일 00:00~24:00에만 작성할 수 있어요.',409);
+  const message=text(v.message,500);
+  d.boardPosts??=[];
+  const last=d.boardPosts.find(p=>p.authorId===id);
+  check(!last||t-last.createdAt>=3000,'코멘트는 3초 간격으로 작성해 주세요.',429);
+  d.boardPosts.unshift({id:E.uid(),authorId:id,message,createdAt:t});
+  return {message:'익명 코멘트를 등록했어요.'};
+ }
  case 'attendance':check(E.claimAttendance(d,id),'오늘은 이미 출석했어요. 내일 다시 출석해 주세요.',409);return {message:'출석 완료! 10코인이 지급됐어요.'};
  case 'match':{check(E.normalizePosition(u.position),'프로필의 포지션을 T, M, B, TM, BM 중 하나로 먼저 수정해 주세요.');let t=Date.now(),w=E.matchWindow(t);check(w.phase!=='closed','매칭 신청은 목·금·토 21시부터 자정까지, 실시간 매칭은 금·토·일 0시부터 9시까지 가능해요.');E.clean(d,t);E.processMatching(d,t);check(E.canQueue(d,id,w,t),'현재 회차에 이미 연결된 대화가 있거나 신청 조건을 충족하지 못했어요. 토요일 질문과 우선 매칭 요청을 확인해 주세요.');E.enqueueMatch(d,id,t);if(w.phase==='pre')return {message:'사전 신청이 완료됐어요. 자정부터 매칭 가능할 때 자동으로 연결됩니다.'};E.processMatching(d,t);if(E.activeInSlot(d,id,w.slot))return {goto:'chat',message:'상대와 연결됐어요.'};return {message:'실시간 매칭 대기열에 등록했어요.'}}
  case 'cancel-match':d.queue=d.queue.filter(x=>x!==id);return {message:'매칭 대기를 취소했어요.'};

@@ -273,3 +273,107 @@ test('submitting Saturday question through the actual form automatically queues 
   await a("liveFetch(null,{},true)");a("assert.equal(page,'chat')");
  }finally{Date.now=old}
 });
+
+test('anonymous board navigation, Monday form submission, reader isolation and master deletion work through the live UI',async()=>{
+ const d=freshState(),old=Date.now;
+ const monday=Date.parse('2026-12-28T00:00:00+09:00');
+ Date.now=()=>monday;
+ try{
+  const a=client(d),b=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));
+  await a("liveRequest('signup',{nick:'게시판A',password:'goodpass123',relationship:'없음',position:'M',appeal:'안녕'},true)");
+  await b("liveRequest('signup',{nick:'게시판B',password:'goodpass123',relationship:'없음',position:'M',appeal:'안녕'},true)");
+  const aid=a('getSession()'),bid=b('getSession()');
+  a("assert(!navItems(false,currentUser(read()),read()).some(x=>x[0]==='board'))");
+  await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");
+  await command(d,'master','alias',{id:aid,alias:'익명1',approve:true});
+  await command(d,'master','alias',{id:bid,alias:'익명2',approve:true});
+  await a("liveFetch(null,{},true)");await b("liveFetch(null,{},true)");
+  a("assert(app.innerHTML.includes('게시판 열기'));navTo('board');assert(app.innerHTML.includes('월요일 이벤트 진행 중'));assert(app.innerHTML.includes('익명 코멘트 남기기'));openBoardComposer(read(),currentUser(read()));assert(document.getElementById('modal-root').innerHTML.includes('board-post-form'))");
+  await a(`handlers.submit[0]({preventDefault(){},target:{id:'board-post-form',dataset:{},values:{message:'<script>내 어필 🐟</script>'},querySelector(){return null}}})`);
+  assert.equal(d.boardPosts.length,1);const pid=d.boardPosts[0].id;
+  a("assert(app.innerHTML.includes('&lt;script&gt;내 어필 🐟&lt;/script&gt;'));assert(!app.innerHTML.includes('<script>내 어필'));assert(app.innerHTML.includes('내 글'));assert(app.innerHTML.includes('코멘트 삭제'))");
+  await b("liveFetch(null,{},true)");b("navTo('board');assert(app.innerHTML.includes('내 어필 🐟'));assert(!app.innerHTML.includes('내 글'));assert(!app.innerHTML.includes('data-action=\"board-delete\"'));assert(!JSON.stringify(read().boardPosts).includes('authorId'))");
+  Date.now=()=>monday+86400000;
+  b("refreshClockAndGates();assert(app.innerHTML.includes('열람 전용'));assert(app.innerHTML.includes('월요일에 작성 가능'));assert(app.innerHTML.includes('내 어필 🐟'));assert(!app.innerHTML.includes('익명 코멘트 남기기'));assert.match(app.innerHTML,/data-action=\"board-write\" disabled/)");
+  await master("liveFetch(null,{},true)");master("navTo('board');assert(app.innerHTML.includes('익명 게시판 관리'));assert(app.innerHTML.includes('코멘트 삭제'));assert(!app.innerHTML.includes('익명 코멘트 남기기'))");
+  master("liveHandleClick('board-delete',{dataset:{id:"+JSON.stringify(pid)+"}});assert(document.getElementById('modal-root').innerHTML.includes('복구할 수 없어요'))");
+  master("liveHandleClick('board-delete-confirm',{dataset:{id:"+JSON.stringify(pid)+"}})");await master("liveChain");
+  assert.equal(d.boardPosts.length,0);
+  await b("liveFetch(null,{},true)");b("assert(app.innerHTML.includes('아직 코멘트가 없어요'))");
+ }finally{Date.now=old}
+});
+
+test('2048 tiles use the current account theme after server moves, polling, cross-device theme changes and reset',async()=>{
+ const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'2048테마',password:'goodpass123',relationship:'없음',position:'M',appeal:'안녕'},true)");
+ const id=a('getSession()');
+ await command(d,'master','alias',{id,alias:'연어',approve:true});
+ await command(d,'master','grant',{member:id,type:'theme',quantity:3});
+ const blue={background:'#061420',panel:'#163049',accent:'#45c9f1',text:'#f4fbff'},green={background:'#e9f7f0',panel:'#ffffff',accent:'#218d5b',text:'#133a26'};
+ const reset={background:'#09090b',panel:'#151416',accent:'#ff84b2',text:'#f9f5f8'};
+ await command(d,id,'theme',{theme:blue});await a("liveFetch(null,{},true)");
+ a(`const oldGet=document.getElementById,painted={innerHTML:''},rootProps=new Map();
+ document.getElementById=n=>n==='number-board'?painted:oldGet(n);
+ document.documentElement={style:{setProperty(k,v){rootProps.set(k,v)},removeProperty(k){rootProps.delete(k)}},setAttribute(){},removeAttribute(){}};
+ openNumberGame(read(),currentUser(read()));
+ `);
+ await a("liveRequest('solo-start',{game:'number'},true)");
+ a(`assert.equal(numberSession.status,'playing');
+ assert(painted.innerHTML.includes('--tile-bg:'+numberTileColors(2,getPersonalTheme(currentUser(read()))).bg));
+ assert(app.innerHTML.includes('--tile-bg:'+numberTileColors(2,getPersonalTheme(currentUser(read()))).bg));
+ assert(!Object.hasOwn(liveSoloState.g,'palette'));
+ `);
+ // Deterministic valid board, then exercise the live server's merge path.
+ const game=d.solos[id].g;game.board=Array.from({length:5},()=>Array(5).fill(0));game.board[0][0]=game.board[0][1]=2;
+ await a("liveFetch(null,{},false)");await a("liveSoloAction('number','left')");
+ a(`assert.equal(numberSession.board[0][0],4);
+ let expected=numberTileColors(4,getPersonalTheme(currentUser(read())));
+ assert(painted.innerHTML.includes('--tile-bg:'+expected.bg+';--tile-fg:'+expected.fg));
+ assert(!painted.innerHTML.includes('--tile-bg:'+numberTileColors(4,DEFAULT_THEME).bg));
+ assert(!Object.hasOwn(liveSoloState.g,'palette'));
+ `);
+ // The profile can be changed on another device while a round is running.
+ await command(d,id,'theme',{theme:green});await a("liveFetch(null,{},false)");
+ a(`expected=numberTileColors(4,getPersonalTheme(currentUser(read())));
+ assert(painted.innerHTML.includes('--tile-bg:'+expected.bg+';--tile-fg:'+expected.fg));
+ assert.equal(rootProps.get('--theme-hff84b2'),'#218d5b');
+ assert.equal(numberSession.board[0][0],4);assert.equal(numberSession.score,4);
+ for(const p of [DEFAULT_THEME,getPersonalTheme(currentUser(read())),{background:'#000000',panel:'#767676',accent:'#818181',text:'#ffffff'}]){
+  for(let n=1;n<=12;n++){let c=numberTileColors(2**n,p);assert(contrastRatio(c.fg,c.bg)>=4.5)}
+ }
+ `);
+ await command(d,id,'theme',{theme:reset});await a("liveFetch(null,{},false)");
+ a(`assert(painted.innerHTML.includes('--tile-bg:'+numberTileColors(4,DEFAULT_THEME).bg));assert.equal(rootProps.get('--theme-hff84b2'),'#ff84b2');assert.equal(numberSession.board[0][0],4);assert.equal(numberSession.score,4)`);
+});
+
+test('swipe admin date form, member cards, touch gesture and button connect mutual likes through live API',async()=>{
+ const d=freshState(),old=Date.now,anchor=Date.parse('2027-01-09T21:00:00+09:00');Date.now=()=>anchor-3600000;
+ try{
+  const a=client(d),b=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));
+  await a("liveRequest('signup',{nick:'스와이프A',password:'goodpass123',relationship:'없음',position:'M',appeal:'<b>매력 A</b>'},true)");
+  await b("liveRequest('signup',{nick:'스와이프B',password:'goodpass123',relationship:'없음',position:'M',appeal:'<b>매력 B</b>'},true)");
+  const aid=a('getSession()'),bid=b('getSession()');
+  await command(d,'master','alias',{id:aid,alias:'연어A',approve:true});
+  await command(d,'master','alias',{id:bid,alias:'연어B',approve:true});
+  await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");
+  master("assert(app.innerHTML.includes('이벤트 관리'));navTo('swipe');assert.equal(page,'swipe');openSwipeSchedule(read());assert(document.getElementById('modal-root').innerHTML.includes('swipe-schedule-form'));assert(document.getElementById('modal-root').innerHTML.includes('목·금·토'));assert(!app.innerHTML.includes('2주'))");
+  await master("handlers.submit[0]({preventDefault(){},target:{id:'swipe-schedule-form',dataset:{},values:{date:'2027-01-09'},querySelector(){return null}}})");
+  assert.equal(d.swipeStart,anchor);
+  await a("liveFetch(null,{},true)");a("assert(app.innerHTML.includes('스와이핑 열기'));navTo('swipe');assert(app.innerHTML.includes('다음 이벤트를 기다려'))");
+  Date.now=()=>anchor;await a("liveFetch(null,{},true)");await b("liveFetch(null,{},true)");
+  a(`assert.equal(page,'swipe');assert(app.innerHTML.includes('&lt;b&gt;매력 B&lt;/b&gt;'));assert(app.innerHTML.includes('좋아요 ♥'));assert(app.innerHTML.includes('← 패스'));assert(!app.innerHTML.includes('스와이프B'));assert(!app.innerHTML.includes('연어B'));
+  const fakeCard={dataset:{token:read().swipe.card.token},style:{},querySelector(){return null}};
+  const startGesture=handlers.pointerdown.find(f=>f.toString().includes('[data-swipe-card]')),endGesture=handlers.pointerup.find(f=>f.toString().includes('sendSwipeChoice'));
+  startGesture({target:{closest:()=>fakeCard},pointerId:3,clientX:90,clientY:120,button:0});
+  endGesture({pointerId:3,clientX:180,clientY:125});`);
+  await a("liveChain");await new Promise(r=>setTimeout(r,0));
+  assert(d.queue.includes(aid));a("assert.equal(read().swipe.remaining,0);assert(app.innerHTML.includes('모든 카드를 확인했어요'))");
+  b("navTo('swipe');liveHandleClick('swipe-choice',{dataset:{liked:'true'}})");
+  await b("liveChain");await new Promise(r=>setTimeout(r,0));
+  assert(d.queue.includes(bid));assert.equal(d.rooms.length,0);
+  Date.now=()=>anchor+10800000;await a("liveFetch(null,{},true)");await b("liveFetch(null,{},true)");
+  assert.equal(d.rooms[0].kind,'swipe');assert.equal(d.giftLogs.length,1);
+  a("assert.equal(page,'chat');assert(app.innerHTML.includes('서로 좋아요를 선택해 연결'))");b("assert.equal(page,'chat')");
+  await master("liveFetch(null,{},true)");master("assert(app.innerHTML.includes('상호 좋아요 매칭 1쌍'));assert(app.innerHTML.includes('지급'));assert(app.innerHTML.includes('다음 일정 미등록'))");
+ }finally{Date.now=old}
+});

@@ -87,3 +87,21 @@ test('weekly shop limit survives D1 reload and failed batch does not consume sto
   Date.now=()=>boundary;await buy(reloaded);assert.equal(reloaded.coins[member.id],760);assert.equal(reloaded.gifts[member.id].theme,3);
  }finally{Date.now=old;db.close()}
 });
+
+test('existing D1 state acquires empty anonymous board and persists posts across weeks and reloads',async()=>{
+ const db=new LocalD1(),old=Date.now;
+ try{
+  const repo=new D1Store(db);await repo.load();let d=freshState();
+  const member=await authCommand(d,'signup',{nick:'게시판회원',password:'test-pass-4',relationship:'없음',position:'M',appeal:'hello'},{},'ip');
+  await command(d,'master','alias',{id:member.id,alias:'별빛',approve:true});d.coins[member.id]=74;delete d.boardPosts;
+  await repo.save(d);
+  const first=new D1Store(db);d=normalizeState(await first.load());assert.deepEqual(d.boardPosts,[]);assert.equal(d.coins[member.id],74);
+  Date.now=()=>Date.parse('2026-12-28T00:00:00+09:00');
+  await command(d,member.id,'board-post',{message:'🐟 반가워요!'});await first.save(d);
+  Date.now=()=>Date.parse('2027-01-02T00:00:00+09:00');
+  const second=new D1Store(db);d=normalizeState(await second.load());assert.equal(d.boardPosts[0].message,'🐟 반가워요!');assert.equal(d.coins[member.id],74);
+  await assert.rejects(command(d,member.id,'board-post',{message:'토요일'}),/월요일/);
+  await command(d,'master','board-delete',{id:d.boardPosts[0].id});await second.save(d);
+  assert.deepEqual((await new D1Store(db).load()).boardPosts,[]);
+ }finally{Date.now=old;db.close()}
+});

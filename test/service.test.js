@@ -469,3 +469,45 @@ test('Saturday answer automatically registers only during the Saturday matching 
   Date.now=()=>kst('2026-12-26T21:00:00');await assert.rejects(answer(b));assert.equal(d.queue.length,0);
  }finally{Date.now=old}
 });
+
+test('Monday anonymous board enforces KST writing, protects authors, allows year-round reads and scoped removal',async()=>{
+ const {d,a,b}=await setup(),old=Date.now;
+ const pending=await authCommand(d,'signup',{nick:'게시판 승인대기',password:'testpass123',relationship:'없음',position:'M',appeal:'안녕'},env,'pending-board');
+ const pm=pending.id,monday=kst('2026-12-28T00:00:00'),tuesday=kst('2026-12-29T00:00:00');
+ try{
+  Date.now=()=>monday-1;
+  await assert.rejects(command(d,a,'board-post',{message:'일요일에는 등록 불가'}),e=>e.status===409);
+  Date.now=()=>monday;
+  await assert.rejects(command(d,pm,'board-post',{message:'미승인'}),e=>e.status===403);
+  await assert.rejects(command(d,'master','board-post',{message:'관리자는 작성 불가'}),e=>e.status===403);
+  await assert.rejects(command(d,a,'board-post',{message:'   '}));
+  await assert.rejects(command(d,a,'board-post',{message:'가'.repeat(501)}));
+  assert.equal(d.boardPosts.length,0);
+  await command(d,a,'board-post',{message:'  다음 주에도 꼭 만나고 싶어요 🐟  ',authorId:b,createdAt:1,id:'forged'});
+  const first=d.boardPosts[0];assert.equal(first.message,'다음 주에도 꼭 만나고 싶어요 🐟');assert.equal(first.authorId,a);assert.equal(first.createdAt,monday);assert.notEqual(first.id,'forged');
+  await assert.rejects(command(d,a,'board-post',{message:'연속 등록'}),e=>e.status===429);
+  Date.now=()=>monday+3000;
+  await command(d,b,'board-post',{message:'기분 좋은 월요일!'});
+  const second=d.boardPosts[0];assert.equal(d.boardPosts.length,2);
+  for(const who of [a,b,'master']){
+   const view=project(d,who).state.boardPosts;
+   assert.equal(view.length,2);assert.equal(view[0].id,second.id);assert.equal(view[1].id,first.id);
+   for(const row of view)assert.deepEqual(Object.keys(row).sort(),['canDelete','createdAt','id','message']);
+   assert.equal(view[1].canDelete,who==='master'||who===a);
+   assert.equal(view[0].canDelete,who==='master'||who===b);
+  }
+  assert.deepEqual(project(d,null).state.boardPosts,[]);
+  assert.deepEqual(project(d,pm).state.boardPosts,[]);
+  Date.now=()=>tuesday-1;await command(d,a,'board-post',{message:'마지막 한마디'});
+  Date.now=()=>tuesday;maintain(d);assert.equal(project(d,b).state.boardPosts.length,3);
+  await assert.rejects(command(d,a,'board-post',{message:'화요일'}),e=>e.status===409);
+  await assert.rejects(command(d,b,'board-delete',{id:first.id}),e=>e.status===403);
+  await assert.rejects(command(d,pm,'board-delete',{id:first.id}),e=>e.status===403);
+  await command(d,a,'board-delete',{id:first.id});assert(!d.boardPosts.some(p=>p.id===first.id));
+  await command(d,'master','board-delete',{id:second.id});assert(!d.boardPosts.some(p=>p.id===second.id));
+  const remaining=d.boardPosts[0];await command(d,'master','delete',{id:a});
+  assert.equal(d.boardPosts[0].authorId,null);assert.equal(project(d,b).state.boardPosts[0].id,remaining.id);
+  Date.now=()=>monday+7*24*E.H;await command(d,b,'board-post',{message:'다음 월요일'});
+  assert.equal(project(d,b).state.boardPosts.length,2);assert.equal(d.boardPosts[1].id,remaining.id);
+ }finally{Date.now=old}
+});

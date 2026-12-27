@@ -84,7 +84,24 @@ export async function command(d,id,cmd,v={}){
  case 'attendance':check(E.claimAttendance(d,id),'오늘은 이미 출석했어요. 내일 다시 출석해 주세요.',409);return {message:'출석 완료! 10코인이 지급됐어요.'};
  case 'match':{check(E.normalizePosition(u.position),'프로필의 포지션을 T, M, B, TM, BM 중 하나로 먼저 수정해 주세요.');let t=Date.now(),w=E.matchWindow(t);check(w.phase!=='closed','매칭 신청은 목·금·토 21시부터 자정까지, 실시간 매칭은 금·토·일 0시부터 9시까지 가능해요.');E.clean(d,t);E.processMatching(d,t);check(E.canQueue(d,id,w,t),'현재 회차에 이미 연결된 대화가 있거나 신청 조건을 충족하지 못했어요. 토요일 질문과 우선 매칭 요청을 확인해 주세요.');E.enqueueMatch(d,id,t);if(w.phase==='pre')return {message:'사전 신청이 완료됐어요. 자정부터 매칭 가능할 때 자동으로 연결됩니다.'};E.processMatching(d,t);if(E.activeInSlot(d,id,w.slot))return {goto:'chat',message:'상대와 연결됐어요.'};return {message:'실시간 매칭 대기열에 등록했어요.'}}
  case 'cancel-match':d.queue=d.queue.filter(x=>x!==id);return {message:'매칭 대기를 취소했어요.'};
- case 'answer':{check(E.isSaturday(d)&&d.saturdayQuestion?.id===v.question&&E.nextSaturdayDate(d)===v.date&&E.satAnswer(d,id)===null,'이번 질문을 확인해 주세요.');let key=E.saturdayKey(d);(d.saturdayAnswers[key]??={})[id]={choice:integer(v.choice,0,2),answeredAt:Date.now()};return {message:'답변을 제출했어요.'}}
+ case 'answer':{
+  // Save the answer and register the member in the same serialized server
+  // operation. A pre-registration waits until midnight; live registration
+  // immediately runs the existing answer/position-constrained matcher.
+  const t=Date.now(),w=E.matchWindow(t);
+  check(E.isSaturday(d,t)&&d.saturdayQuestion?.id===v.question&&E.nextSaturdayDate(d,t)===v.date&&E.satAnswer(d,id,t)===null,'이번 질문을 확인해 주세요.');
+  const choice=integer(v.choice,0,2),key=E.saturdayKey(d,t);
+  E.clean(d,t);E.processMatching(d,t);
+  (d.saturdayAnswers[key]??={})[id]={choice,answeredAt:t};
+  if(w.phase==='closed')return {message:'답변을 제출했어요. 오늘의 매칭 신청은 오전 9시에 종료되었어요.'};
+  if(E.activeInSlot(d,id,w.slot))return {message:'답변을 제출했어요. 이번 회차에는 이미 연결된 대화가 있어요.'};
+  if(E.pendingPriority(d,id))return {message:'답변을 제출했어요. 우선 매칭 요청을 기다려 주세요.'};
+  if(!E.enqueueMatch(d,id,t))return {message:'답변을 제출했어요. 매칭 신청 조건과 프로필 포지션을 확인해 주세요.'};
+  if(w.phase==='pre')return {message:'답변 제출 및 토요일 자정 매칭 사전 신청이 완료됐어요.'};
+  E.processMatching(d,t);
+  if(E.activeInSlot(d,id,w.slot))return {goto:'chat',message:'같은 답을 고른 상대와 연결됐어요.'};
+  return {message:'답변 제출 및 자동 매칭 신청이 완료됐어요. 같은 답을 고른 상대를 기다리고 있어요.'}
+ }
  case 'message':{check(r&&!r.ended&&Date.now()<r.expires,'대화가 종료됐어요.');let msg=text(v.message,1000);check(r.messages.length<10000,'이 대화의 저장 한도에 도달했어요.');let prev=r.messages.findLast(x=>x.from===id);check(!prev||Date.now()-prev.time>=200,'메시지를 조금 천천히 보내 주세요.',429);r.messages.push({from:id,text:msg,time:Date.now()});return {}}
  case 'identity-request':check(E.requestIdentity(d,r,id),'정체 확인 요청을 할 수 없어요.');return {message:'정체 확인 요청을 보냈어요.'};
  case 'identity-accept':check(E.acceptReveal(d,r,id),'받은 요청이 없어요.');return {message:'정체 확인에 동의했어요.'};

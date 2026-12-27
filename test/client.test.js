@@ -248,3 +248,28 @@ test('shop shows personal stock separately from inventory, disables only exhaust
  html=memberShop(d,u);assert(!html.includes('이번 주 품절'));assert.equal(weeklyItemRemaining(d,'a','extend'),2);assert(html.includes('보유 7개'));
  `);
 });
+
+test('submitting Saturday question through the actual form automatically queues and opens a matching chat without another click',async()=>{
+ const d=freshState(),old=Date.now;
+ Date.now=()=>Date.parse('2026-12-26T00:15:00+09:00');
+ try{
+  const a=client(d),b=client(d);await new Promise(r=>setTimeout(r,5));
+  await a("liveRequest('signup',{nick:'토요A',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");
+  await b("liveRequest('signup',{nick:'토요B',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");
+  const aid=a('getSession()'),bid=b('getSession()');
+  await command(d,'master','alias',{id:aid,alias:'연어',approve:true});
+  await command(d,'master','alias',{id:bid,alias:'별빛',approve:true});
+  await command(d,'master','question',{text:'질문',options:['A','B','C']});
+  await a("liveFetch(null,{},true)");await b("liveFetch(null,{},true)");
+  const submit=`handlers.submit[0]({preventDefault(){},target:{id:'saturday-answer-form',dataset:{question:read().saturdayQuestion.id,date:nextSaturdayDate(read())},values:{choice:'0'},querySelector(){return null}}})`;
+  a("questionPrompt(read(),currentUser(read()),true);assert(document.getElementById('modal-root').innerHTML.includes('답변 제출 및 자동 신청'))");
+  await a(submit);
+  assert.deepEqual(d.queue,[aid]);assert.equal(d.rooms.length,0);
+  a("assert(app.innerHTML.includes('매칭 대기 중'));assert(app.innerHTML.includes('대기 취소'))");
+  b("questionPrompt(read(),currentUser(read()),true)");
+  await b(submit);
+  assert.equal(d.rooms.length,1);assert(d.rooms[0].pair.includes(aid)&&d.rooms[0].pair.includes(bid));assert.equal(d.queue.length,0);
+  b("assert.equal(page,'chat');assert(app.innerHTML.includes('같은 답변을 선택해 연결된 대화'))");
+  await a("liveFetch(null,{},true)");a("assert.equal(page,'chat')");
+ }finally{Date.now=old}
+});

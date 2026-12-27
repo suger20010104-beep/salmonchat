@@ -62,7 +62,7 @@ test('Saturday midnight pairs only same answers and prioritizes eligible TM/BM w
   Date.now=()=>kst('2026-12-18T21:00:00');await command(d,'master','question',{text:'질문',options:['A','B','C']});
   const q=d.saturdayQuestion.id;
   for(const [i,choice] of [[0,0],[1,0],[2,0],[3,1],[4,1]]){
-   await command(d,String(i),'answer',{question:q,date:'2026-12-19',choice});await command(d,String(i),'match')
+   await command(d,String(i),'answer',{question:q,date:'2026-12-19',choice})
   }
   assert.equal(d.rooms.length,0);assert.equal(d.queue.length,5);
   const restored=normalizeState(JSON.parse(JSON.stringify(d)));

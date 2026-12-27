@@ -20,7 +20,7 @@ test('chat matching rules, ticket consent, scoped messages, preservation, purcha
  await command(d,a,'leave',{roomId:r.id});await command(d,a,'save-room',{id:r.id});assert.equal(d.saves[a].length,1);Date.now=()=>r.ended+12*E.H+1;maintain(d,a);assert(r.purged&&r.messages.length===0);assert(d.saves[a][0].messages.length>0);assert.equal(project(d,b).state.saves[b].length,0);
  E.coinChange(d,a,500,'test');await command(d,a,'buy',{type:'theme',price:80});assert.equal(E.coinBalance(d,a),420);assert.equal(E.countGift(d,a,'theme'),1);await assert.rejects(command(d,a,'buy',{type:'font',price:1}));await command(d,a,'theme',{theme:{background:'#080808',panel:'#151515',accent:'#ff80ba',text:'#ffffff'}});assert.equal(E.countGift(d,a,'theme'),0)
  }finally{Date.now=old}})
-test('Saturday matching only equal answers, priority and designated validation',async()=>{let {d,a,b}=await setup();const old=Date.now;Date.now=()=>Date.parse('2026-12-18T15:00:00Z');try{await command(d,'master','question',{text:'오늘은?',options:['가','나','다']});await assert.rejects(command(d,a,'match'));let q=d.saturdayQuestion.id,date=E.nextSaturdayDate(d);await command(d,a,'answer',{question:q,date,choice:0});await command(d,b,'answer',{question:q,date,choice:1});await command(d,a,'match');await command(d,b,'match');assert.equal(d.rooms.length,0);await command(d,'master','grant',{member:a,type:'designated',quantity:1});await assert.rejects(command(d,a,'designate',{id:b}));assert.equal(E.countGift(d,a,'designated'),1);await command(d,'master','question',{text:'다른 질문',options:['1','2','3']});q=d.saturdayQuestion.id;await command(d,a,'answer',{question:q,date,choice:2});await command(d,b,'answer',{question:q,date,choice:2});await command(d,a,'designate',{id:b});assert(E.active(d,a));assert.equal(E.countGift(d,a,'designated'),0)}finally{Date.now=old}})
+test('Saturday matching only equal answers, priority and designated validation',async()=>{let {d,a,b}=await setup();const old=Date.now;Date.now=()=>Date.parse('2026-12-18T15:00:00Z');try{await command(d,'master','question',{text:'오늘은?',options:['가','나','다']});await assert.rejects(command(d,a,'match'));let q=d.saturdayQuestion.id,date=E.nextSaturdayDate(d);await command(d,a,'answer',{question:q,date,choice:0});await command(d,b,'answer',{question:q,date,choice:1});assert.equal(d.queue.length,2);assert.equal(d.rooms.length,0);await command(d,'master','grant',{member:a,type:'designated',quantity:1});await assert.rejects(command(d,a,'designate',{id:b}));assert.equal(E.countGift(d,a,'designated'),1);await command(d,'master','question',{text:'다른 질문',options:['1','2','3']});q=d.saturdayQuestion.id;await command(d,a,'answer',{question:q,date,choice:2});await command(d,a,'cancel-match');await command(d,b,'answer',{question:q,date,choice:2});await command(d,a,'designate',{id:b});assert(E.active(d,a));assert.equal(E.countGift(d,a,'designated'),0)}finally{Date.now=old}})
 test('server-side solo starts and validated moves, hidden cards and no claimed rewards',async()=>{let {d,a}=await setup();await command(d,a,'solo-start',{game:'blocks'});let g=d.solos[a].g;assert.equal(g.piece.cells.length,4);let p=project(d,a).solo.g;assert.equal(p.rng,undefined);assert.equal(p.bag,undefined);await command(d,a,'solo-action',{game:'blocks',roundId:g.roundId,action:'hold'});assert(g.holdUsed);await assert.rejects(command(d,a,'solo-action',{game:'blocks',roundId:'fake',action:'drop'}));
  await command(d,a,'solo-start',{game:'number'});g=d.solos[a].g;assert.equal(g.board.flat().filter(Boolean).length,2);await command(d,a,'solo-action',{game:'number',roundId:g.roundId,action:'left',score:10000});assert(g.score<10000);
  await command(d,a,'solo-start',{game:'spider',level:4});g=d.solos[a].g;p=project(d,a).solo.g;assert.equal(p.columns[0][0].rank,undefined);assert.equal(p.stock[0].rank,undefined);await command(d,a,'solo-action',{game:'spider',roundId:g.roundId,action:'deal'});assert.equal(g.stock.length,40);
@@ -104,7 +104,7 @@ test('Friday evening question and next-day reservations while prior chat expires
   await command(d,'master','question',{text:'어떤 대화?',options:['A','B','C']});let q=d.saturdayQuestion.id;
   Date.now=()=>kst('2026-12-18T20:59:59');assert(!E.isSaturday(d));await assert.rejects(command(d,a,'answer',{question:q,date:'2026-12-19',choice:0}));
   Date.now=()=>kst('2026-12-18T21:00:00');assert(E.isSaturday(d));assert.equal(E.nextSaturdayDate(d),'2026-12-19');
-  await assert.rejects(command(d,f,'match'));for(const [id,choice] of [[a,0],[b,1],[c,0],[e,1]]){await command(d,id,'answer',{question:q,date:'2026-12-19',choice});await command(d,id,'match')}
+  await assert.rejects(command(d,f,'match'));for(const [id,choice] of [[a,0],[b,1],[c,0],[e,1]]){await command(d,id,'answer',{question:q,date:'2026-12-19',choice})}
   assert.equal(d.queue.length,4);assert.equal(d.rooms.length,1);
   Date.now=()=>kst('2026-12-19T00:00:00');maintain(d);assert.equal(friday.ended,Date.now());assert.equal(d.rooms.length,3);assert(E.active(d,a).pair.includes(c));assert(E.active(d,b).pair.includes(e));assert.equal(E.active(d,a).saturday.choice,0);assert.equal(E.active(d,b).saturday.choice,1);assert.equal(d.queue.length,0);
   Date.now=()=>kst('2026-12-19T21:00:00');assert(!E.isSaturday(d));for(const id of [a,b,c,e])await command(d,id,'match');assert.equal(d.queue.length,4);
@@ -117,7 +117,7 @@ test('daily slots overlap even with extended chats; Friday, Saturday and Sunday 
   Date.now=()=>kst('2026-12-18T08:00:00');await command(d,a,'match');await command(d,b,'match');const friday=E.active(d,a);
   await command(d,'master','question',{text:'질문?',options:['A','B','C']});
   Date.now=()=>kst('2026-12-18T21:00:00');
-  for(const [id,choice] of [[a,0],[c,0],[b,1],[e,1]]){await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice});await command(d,id,'match')}
+  for(const [id,choice] of [[a,0],[c,0],[b,1],[e,1]]){await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice})}
   await command(d,'master','grant',{member:a,type:'extend',quantity:1});await command(d,a,'extend-request',{roomId:friday.id});await command(d,b,'extend-accept',{roomId:friday.id});maintain(d);
   assert(friday.extended);assert.equal(d.queue.length,4);
   Date.now=()=>kst('2026-12-19T00:00:05');maintain(d);const saturday=E.activeInSlot(d,a,kst('2026-12-19T00:00:00'));
@@ -141,9 +141,8 @@ test('ordinary unextended Friday chat does not delay a Saturday connection to a 
   Date.now=()=>kst('2026-12-18T06:00:00');await command(d,a,'match');await command(d,b,'match');const friday=E.active(d,a);
   await command(d,'master','question',{text:'질문?',options:['A','B','C']});
   Date.now=()=>kst('2026-12-19T00:15:00');
-  for(const id of [a,c])await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0});
-  let waiting=await command(d,a,'match');assert.equal(waiting.goto,undefined);assert(d.queue.includes(a));
-  await command(d,c,'match');const saturday=E.activeInSlot(d,a,kst('2026-12-19T00:00:00'));
+  let waiting=await command(d,a,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0});assert.equal(waiting.goto,undefined);assert(d.queue.includes(a));
+  let connected=await command(d,c,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0});assert.equal(connected.goto,'chat');const saturday=E.activeInSlot(d,a,kst('2026-12-19T00:00:00'));
   assert(saturday.pair.includes(c));assert.equal(friday.ended,null);assert(!friday.extended);assert.equal(E.activeRooms(d,a).length,2);
  }finally{Date.now=original}
 });
@@ -191,7 +190,7 @@ test('full 24 hours for a delayed midnight batch; same active pair waits until i
   Date.now=()=>kst('2026-12-17T21:00:00');await command(d,a,'match');await command(d,b,'match');
   Date.now=()=>kst('2026-12-18T00:00:07');maintain(d);let old=E.active(d,a);assert.equal(old.started,Date.now());assert.equal(old.expires,old.started+24*E.H);
   await command(d,'master','question',{text:'질문?',options:['A','B','C']});
-  Date.now=()=>kst('2026-12-18T21:00:00');for(const id of [a,b]){await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0});await command(d,id,'match')}
+  Date.now=()=>kst('2026-12-18T21:00:00');for(const id of [a,b]){await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0})}
   Date.now=()=>kst('2026-12-19T00:00:00');maintain(d);assert.equal(d.rooms.length,1);assert.equal(d.queue.length,2);assert.equal(E.active(d,a),old);
   Date.now=()=>old.expires;maintain(d);let fresh=E.active(d,a);assert.notEqual(fresh.id,old.id);assert.equal(fresh.started,Date.now());assert.equal(fresh.expires,Date.now()+24*E.H);
   await assert.rejects(command(d,a,'message',{roomId:old.id,message:'이전 상대에게 쓴 메시지'}));
@@ -344,7 +343,7 @@ test('busy targets must still meet position and Saturday answer requirements for
   const question=d.saturdayQuestion.id,date=E.nextSaturdayDate(d);
   for(const id of [a,b,c])await command(d,id,'answer',{question,date,choice:0});
   await command(d,e,'answer',{question,date,choice:1});
-  await command(d,a,'match');await command(d,b,'match');const room=E.active(d,a);
+  const room=E.active(d,a);
   for(const id of [c,e]){await command(d,'master','grant',{member:id,type:'designated',quantity:1});await assert.rejects(command(d,id,'designate',{id:a}));assert.equal(E.countGift(d,id,'designated'),1);await command(d,'master','grant',{member:id,type:'priority',quantity:1});await command(d,id,'priority');let req=E.pendingPriority(d,id);await assert.rejects(command(d,'master','priority-pair',{request:req.id,id:a}));assert(E.pendingPriority(d,id));}
   assert.equal(E.activeRooms(d,a).length,1);assert.equal(room.ended,null);
  }finally{Date.now=old}
@@ -438,5 +437,35 @@ test('weekly shop caps each item and each account at two purchases, with no debi
   assert.equal(E.countGift(d,a,'extend'),held+2);
   Date.now=()=>boundary+7*24*E.H;
   assert(Object.values(E.weeklyPurchases(d,a).counts).every(n=>n===0));
+ }finally{Date.now=old}
+});
+
+test('Saturday answer automatically registers only during the Saturday matching window and respects cancellation, question changes and pending priority',async()=>{
+ const {d,a,b}=await setup(),c=await extraMember(d,81),e=await extraMember(d,82),old=Date.now;
+ try{
+  Date.now=()=>kst('2026-12-25T20:59:59');
+  await command(d,'master','question',{text:'주말 질문',options:['하나','둘','셋']});
+  let question=d.saturdayQuestion.id,date='2026-12-26';
+  const answer=(id,choice=0)=>command(d,id,'answer',{question,date,choice});
+  await assert.rejects(answer(a));
+  Date.now=()=>kst('2026-12-25T21:00:00');
+  await assert.rejects(answer(a,3));assert.equal(E.satAnswer(d,a),null);assert(!d.queue.includes(a));
+  await command(d,'master','grant',{member:e,type:'priority',quantity:1});
+  // A previously requested priority match is not overwritten by auto-queueing.
+  d.priorityRequests.push({id:E.uid(),userId:e,status:'pending',requestedAt:Date.now()});
+  const priority=await answer(e);assert(priority.message.includes('우선 매칭'));assert(!d.queue.includes(e));
+  const result=await answer(a);assert(result.message.includes('사전 신청'));assert.deepEqual(d.queue,[a]);
+  await command(d,a,'cancel-match');maintain(d,a);assert(!d.queue.includes(a));
+  await assert.rejects(answer(a)); // repeat request must not undo cancellation
+  await answer(b);assert.deepEqual(d.queue,[b]);
+  await command(d,'master','question',{text:'새 질문',options:['A','B','C']});
+  await assert.rejects(answer(c));assert.deepEqual(d.queue,[]);
+  question=d.saturdayQuestion.id;
+  await answer(a,1);await answer(b,2);assert.equal(d.queue.length,2);assert.equal(d.rooms.length,0);
+  Date.now=()=>kst('2026-12-26T00:00:00');maintain(d);assert.equal(d.rooms.length,0);
+  Date.now=()=>kst('2026-12-26T00:00:05');const connected=await answer(c,1);assert.equal(connected.goto,'chat');assert(E.active(d,c).pair.includes(a));assert.deepEqual(d.queue,[b]);
+  Date.now=()=>kst('2026-12-26T09:00:00');maintain(d);assert.equal(d.queue.length,0);
+  const late=await answer(e,2);assert(late.message.includes('종료'));assert.equal(d.queue.length,0);assert.equal(d.rooms.length,1);
+  Date.now=()=>kst('2026-12-26T21:00:00');await assert.rejects(answer(b));assert.equal(d.queue.length,0);
  }finally{Date.now=old}
 });

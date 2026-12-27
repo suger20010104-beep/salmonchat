@@ -1,5 +1,5 @@
 import {DurableObject} from 'cloudflare:workers';
-import {nextMatchBoundary} from './engine.js';
+import {nextMatchBoundary,nextSwipeBoundary} from './engine.js';
 import {D1Store,initializeD1} from './storage.js';
 import {freshState,normalizeState,authenticate,authCommand,command,maintain,project,digest,SESSION_AGE,ApiError} from './service.js';
 const COOKIE='__Host-salmon_session';
@@ -26,7 +26,7 @@ export class SalmonState extends DurableObject{
  }
  async commit(){await this.planAlarm();await this.store.save(this.data)}
  resetAfterFailure(){this.data=null;this.store=null}
- async planAlarm(){let now=Date.now(),next=Math.min(now+60*60*1000,nextMatchBoundary(now));for(let r of this.data.rooms){if(!r.ended)next=Math.min(next,r.expires);else if(!r.purged)next=Math.min(next,r.ended+12*3600000)}for(let m of this.data.pvp.matches)if(m.status==='playing')next=Math.min(next,Math.max(...Object.values(m.seen))+90000);let at=Math.max(Date.now()+100,next);let old=await this.ctx.storage.getAlarm();if(old===null||old>at||old<=Date.now())await this.ctx.storage.setAlarm(at)}
+ async planAlarm(){let now=Date.now(),next=Math.min(now+60*60*1000,nextMatchBoundary(now),nextSwipeBoundary(this.data,now));for(let r of this.data.rooms){if(!r.ended)next=Math.min(next,r.expires);else if(!r.purged)next=Math.min(next,r.ended+12*3600000)}for(let m of this.data.pvp.matches)if(m.status==='playing')next=Math.min(next,Math.max(...Object.values(m.seen))+90000);let at=Math.max(Date.now()+100,next);let old=await this.ctx.storage.getAlarm();if(old===null||old>at||old<=Date.now())await this.ctx.storage.setAlarm(at)}
  serial(fn){const p=this.tail.then(fn,fn);this.tail=p.catch(()=>{});return p}
  alarm(){return this.serial(async()=>{try{await this.ensureLoaded();if(maintain(this.data)){this.data.revision++;await this.commit()}else await this.planAlarm()}catch(e){this.resetAfterFailure();throw e}})}
  fetch(req){return this.serial(async()=>{try{await this.ensureLoaded();return await this.handle(req)}catch(e){this.resetAfterFailure();console.error('Salmon storage/request failed',e);return json({error:'서버 저장소 처리 중 오류가 발생했어요. 잠시 뒤 다시 시도해 주세요.'},503)}})}

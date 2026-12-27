@@ -86,7 +86,7 @@ export async function command(d,id,cmd,v={}){
  if(master){
   if(cmd==='swipe-schedule'){
    const t=Date.now(),start=E.swipeDateStart(v.date);
-   check(start!==null&&start>t,'목·금·토 중 아직 21시가 지나지 않은 날짜를 선택해 주세요. (한국시간)');
+   check(start!==null&&start>t,'아직 21시가 지나지 않은 날짜를 선택해 주세요. (한국시간)');
    check(E.swipeSchedule(d,t).phase!=='open','진행 중인 이벤트는 변경할 수 없어요.',409);
    d.swipeStart=start;return {message:'스와이핑 이벤트 날짜를 등록했어요. 지정한 날 21시에 한 번만 열립니다.'};
   }
@@ -106,6 +106,10 @@ export async function command(d,id,cmd,v={}){
   E.ensureSwipeRound(d,t);
   check(E.swipeVote(d,id,v.token,v.start,v.liked,t),'투표 시간이 지났거나 이미 선택한 카드 또는 매칭 신청 조건을 확인해 주세요.',409);
   return {};
+ }
+ case 'swipe-enrollment':{
+  check(E.swipeEnrollment(d,id,v.start,v.joined),'이벤트 시간이 종료되었거나 매칭 조건을 확인해 주세요.',409);
+  return {message:v.joined?'이벤트 매칭을 다시 신청했어요.':'이벤트 매칭 신청을 취소했어요.'};
  }
  case 'board-post':{
   const t=Date.now();

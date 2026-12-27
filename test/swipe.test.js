@@ -15,15 +15,13 @@ async function vote(d,id,target,liked=true){
  const c=d.swipeRound.cards.find(x=>x.id===target);
  return command(d,id,'swipe-vote',{start:d.swipeRound.start,token:c.token,liked})
 }
-test('master configures a single future KST Thursday, Friday or Saturday; no automatic recurrence or editing an active round',async()=>{
+test('master configures a single future KST date of any weekday; no automatic recurrence or editing an active round',async()=>{
  let d=fixture(),old=Date.now;
  try{
   Date.now=()=>anchor-24*E.H;
   assert.equal(E.swipeSchedule(d).phase,'unconfigured');
   await assert.rejects(command(d,'a','swipe-schedule',{date:'2027-01-07'}));
-  await assert.rejects(command(d,'master','swipe-schedule',{date:'2027-01-10'}));
-  await assert.rejects(command(d,'master','swipe-schedule',{date:'2027-01-11'}));
-  for(const date of ['2027-01-08','2027-01-09']){await command(d,'master','swipe-schedule',{date});assert.equal(d.swipeStart,kst(date+'T21:00:00'))}
+  for(const date of ['2027-01-07','2027-01-08','2027-01-09','2027-01-10','2027-01-11','2027-01-12','2027-01-13']){await command(d,'master','swipe-schedule',{date});assert.equal(d.swipeStart,kst(date+'T21:00:00'))}
   await assert.rejects(command(d,'master','swipe-schedule',{date:'2027-02-30'}));
   await assert.rejects(command(d,'master','swipe-schedule',{date:'2026-12-31'}));
   await command(d,'master','swipe-schedule',{date:'2027-01-07'});
@@ -159,5 +157,47 @@ test('Saturday evening maps to Sunday without Saturday answers; old open recurri
   await assert.rejects(command(legacy,'master','swipe-schedule',{date:'2027-01-08'}));
   await vote(legacy,'b','a');Date.now=()=>end;maintain(legacy);assert.equal(legacy.rooms[0].kind,'swipe');
   Date.now=()=>anchor+period;maintain(legacy);assert.equal(E.swipeSchedule(legacy).phase,'ended');assert.equal(legacy.swipeRound.start,anchor);assert.equal(legacy.giftLogs.length,1);
+ }finally{Date.now=old}
+});
+
+test('Sunday through Wednesday events use an isolated queue, exact alarm boundaries, mutual priority and participant-only random fallback',async()=>{
+ const old=Date.now;try{
+  for(const date of ['2027-01-10','2027-01-11','2027-01-12','2027-01-13']){
+   let d=fixture(['a','b','c','d','e','f','g']),start=kst(date+'T21:00:00'),midnight=start+3*E.H;
+   Date.now=()=>start-1;await command(d,'master','swipe-schedule',{date});
+   assert.equal(E.nextSwipeBoundary(d),start);
+   Date.now=()=>start;maintain(d);assert.equal(E.nextSwipeBoundary(d),midnight);
+   assert.equal(E.matchWindow().phase,'closed');assert.equal(project(d,'a').state.swipe.canVote,true);assert.equal(project(d,'a').state.swipe.eventOnly,true);
+   await assert.rejects(command(d,'f','match'));
+   await assert.rejects(command(d,'f','swipe-enrollment',{start,joined:true})); // Can't opt in without voting.
+   await vote(d,'a','b');await vote(d,'b','a');
+   await vote(d,'c','d',false);await vote(d,'d','c',false);await vote(d,'e','a');await vote(d,'g','a',false);
+   await command(d,'e','swipe-enrollment',{start,joined:false});
+   await command(d,'g','swipe-enrollment',{start,joined:false});
+   await command(d,'a','swipe-enrollment',{start,joined:false});assert.equal(project(d,'a').state.swipe.joined,false);
+   await command(d,'a','swipe-enrollment',{start,joined:true});assert.equal(project(d,'a').state.swipe.joined,true);
+   await assert.rejects(command(d,'a','swipe-enrollment',{start:start-24*E.H,joined:false}));
+   assert.equal(d.queue.length,0);assert.equal(d.queueSlot,null);assert.equal(d.rooms.length,0);
+   // Rehydrate the D1-partitioned state, then settle at midnight with no user requests.
+   d=normalizeState(decodeState(encodeState(d)));
+   Date.now=()=>midnight-1;maintain(d);assert.equal(d.rooms.length,0);
+   Date.now=()=>midnight+1000;assert(maintain(d));assert.equal(E.matchWindow().phase,'closed');
+   assert.equal(d.rooms.length,2);assert.equal(d.giftLogs.length,1);assert.equal(d.swipeRound.winner,'a');
+   assert.deepEqual([...d.rooms.find(r=>r.kind==='swipe').pair].sort(),['a','b']);
+   assert.deepEqual([...d.rooms.find(r=>r.matchMode==='swipe-fallback').pair].sort(),['c','d']);
+   assert(d.rooms.every(r=>r.matchSlot===midnight&&r.expires===Date.now()+24*E.H));
+   assert.equal(d.queue.length,0);assert.equal(E.nextSwipeBoundary(d),Infinity);
+   await assert.rejects(command(d,'f','match'));await assert.rejects(command(d,'e','swipe-enrollment',{start,joined:true}));
+   d=normalizeState(decodeState(encodeState(d)));maintain(d);assert.equal(d.giftLogs.length,1);assert.equal(d.rooms.length,2);
+  }
+ }finally{Date.now=old}
+});
+test('off-calendar event delayed past 09:00 awards the winner once without reopening matching',async()=>{
+ const old=Date.now;try{
+  const d=fixture(['a','b']),start=kst('2027-01-11T21:00:00'),midnight=start+3*E.H;
+  Date.now=()=>start-1;await command(d,'master','swipe-schedule',{date:'2027-01-11'});
+  Date.now=()=>start;maintain(d);await vote(d,'a','b');await vote(d,'b','a');
+  Date.now=()=>midnight+9*E.H;assert.equal(E.nextSwipeBoundary(d),Date.now());
+  maintain(d);assert.equal(d.rooms.length,0);assert.equal(d.giftLogs.length,1);maintain(d);assert.equal(d.giftLogs.length,1);
  }finally{Date.now=old}
 });

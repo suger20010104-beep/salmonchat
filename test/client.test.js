@@ -347,7 +347,7 @@ test('2048 tiles use the current account theme after server moves, polling, cros
 });
 
 test('swipe admin date form, member cards, touch gesture and button connect mutual likes through live API',async()=>{
- const d=freshState(),old=Date.now,anchor=Date.parse('2027-01-09T21:00:00+09:00');Date.now=()=>anchor-3600000;
+ const d=freshState(),old=Date.now,anchor=Date.parse('2027-01-11T21:00:00+09:00');Date.now=()=>anchor-3600000;
  try{
   const a=client(d),b=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));
   await a("liveRequest('signup',{nick:'스와이프A',password:'goodpass123',relationship:'없음',position:'M',appeal:'<b>매력 A</b>'},true)");
@@ -356,8 +356,8 @@ test('swipe admin date form, member cards, touch gesture and button connect mutu
   await command(d,'master','alias',{id:aid,alias:'연어A',approve:true});
   await command(d,'master','alias',{id:bid,alias:'연어B',approve:true});
   await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");
-  master("assert(app.innerHTML.includes('이벤트 관리'));navTo('swipe');assert.equal(page,'swipe');openSwipeSchedule(read());assert(document.getElementById('modal-root').innerHTML.includes('swipe-schedule-form'));assert(document.getElementById('modal-root').innerHTML.includes('목·금·토'));assert(!app.innerHTML.includes('2주'))");
-  await master("handlers.submit[0]({preventDefault(){},target:{id:'swipe-schedule-form',dataset:{},values:{date:'2027-01-09'},querySelector(){return null}}})");
+  master("assert(app.innerHTML.includes('이벤트 관리'));navTo('swipe');assert.equal(page,'swipe');openSwipeSchedule(read());assert(document.getElementById('modal-root').innerHTML.includes('swipe-schedule-form'));assert(document.getElementById('modal-root').innerHTML.includes('요일 제한 없음'));assert(!app.innerHTML.includes('2주'))");
+  await master("handlers.submit[0]({preventDefault(){},target:{id:'swipe-schedule-form',dataset:{},values:{date:'2027-01-11'},querySelector(){return null}}})");
   assert.equal(d.swipeStart,anchor);
   await a("liveFetch(null,{},true)");a("assert(app.innerHTML.includes('스와이핑 열기'));navTo('swipe');assert(app.innerHTML.includes('다음 이벤트를 기다려'))");
   Date.now=()=>anchor;await a("liveFetch(null,{},true)");await b("liveFetch(null,{},true)");
@@ -367,10 +367,11 @@ test('swipe admin date form, member cards, touch gesture and button connect mutu
   startGesture({target:{closest:()=>fakeCard},pointerId:3,clientX:90,clientY:120,button:0});
   endGesture({pointerId:3,clientX:180,clientY:125});`);
   await a("liveChain");await new Promise(r=>setTimeout(r,0));
-  assert(d.queue.includes(aid));a("assert.equal(read().swipe.remaining,0);assert(app.innerHTML.includes('모든 카드를 확인했어요'))");
+  assert(d.swipeRound.joined.includes(aid));assert.equal(d.queue.length,0);a("assert.equal(read().swipe.remaining,0);assert(app.innerHTML.includes('모든 카드를 확인했어요'));assert(app.innerHTML.includes('매칭 신청 취소'));liveHandleClick('swipe-enrollment',{dataset:{joined:'false'}})");
+  await a("liveChain");await new Promise(r=>setTimeout(r,0));assert(!d.swipeRound.joined.includes(aid));a("assert(app.innerHTML.includes('매칭 다시 신청'));liveHandleClick('swipe-enrollment',{dataset:{joined:'true'}})");await a("liveChain");await new Promise(r=>setTimeout(r,0));assert(d.swipeRound.joined.includes(aid));
   b("navTo('swipe');liveHandleClick('swipe-choice',{dataset:{liked:'true'}})");
   await b("liveChain");await new Promise(r=>setTimeout(r,0));
-  assert(d.queue.includes(bid));assert.equal(d.rooms.length,0);
+  assert(d.swipeRound.joined.includes(bid));assert.equal(d.queue.length,0);assert.equal(d.rooms.length,0);
   Date.now=()=>anchor+10800000;await a("liveFetch(null,{},true)");await b("liveFetch(null,{},true)");
   assert.equal(d.rooms[0].kind,'swipe');assert.equal(d.giftLogs.length,1);
   a("assert.equal(page,'chat');assert(app.innerHTML.includes('서로 좋아요를 선택해 연결'))");b("assert.equal(page,'chat')");

@@ -432,6 +432,50 @@ html[data-custom-theme] :where(.mine-cell.mine-open,.sudoku-cell:not(.given),.ar
 .mine-cell.mine-hit{color:var(--bg)}
 @media(max-width:480px){.puzzle-game{gap:9px}.puzzle-entry,.puzzle-play{padding:9px;gap:9px}.puzzle-levels{gap:5px}.puzzle-level{padding:10px 6px;gap:6px}.puzzle-level span{font-size:10px}.puzzle-stat{padding:7px 9px}.puzzle-stat strong{font-size:18px}.mine-board{gap:1px;padding:2px}.mine-cell{font-size:clamp(10px,3.2vw,16px)}.sudoku-pad .btn{min-height:42px;font-size:16px}.puzzle-footer .tiny{font-size:10px}}
 
+
+/* Minefield: large touch targets by default; keep the board itself scrollable
+   instead of shrinking 12 / 16 columns or widening the entire mobile page. */
+.puzzle-game.mines-game{max-width:790px;grid-template-columns:minmax(0,1fr)}
+.mines-game .puzzle-play{grid-template-columns:minmax(0,1fr)}
+.mine-zone{width:100%;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+.mine-view-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+.mine-view-options{display:flex;gap:5px}
+.mine-view-options .btn{min-height:38px;padding:7px 12px;margin:0}
+.mine-board-scroll{width:100%;min-width:0;max-width:100%;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--accent) var(--bg);-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;overflow-anchor:none;border-radius:10px}
+.mine-board-scroll[data-layout="fit"]{overflow-x:hidden}
+.mine-board-scroll .mine-board{width:100%;max-width:var(--mine-max-width);gap:2px;padding:3px;touch-action:pan-x pan-y}
+.mine-board-scroll .mine-board.mine-layout-large{min-width:var(--mine-min-width)}
+.mine-board-scroll .mine-board.mine-layout-fit{min-width:0}
+.mine-board-scroll .mine-cell{touch-action:pan-x pan-y}
+.mine-board-scroll .mine-layout-large .mine-cell{font-size:18px}
+.mine-board-scroll .mine-layout-fit .mine-cell{font-size:clamp(10px,3.4vw,20px)}
+.mines-game .puzzle-controls{max-width:none}
+.mines-game .puzzle-controls .btn{min-height:46px}
+@media(max-width:700px){
+ .mine-board-scroll{max-height:clamp(220px,calc(100vh - 235px),620px);max-height:clamp(220px,calc(100dvh - 235px),620px)}
+ .mine-view-options .btn{min-height:40px}
+ .mine-view-bar{gap:5px}
+ .mine-scroll-hint{font-size:11px}
+ .mines-game .puzzle-play{padding:7px}
+}
+
+
+/* 2048: prevent pull-to-refresh/scroll chaining during play while retaining
+   normal vertical page scrolling and explicit direction controls. */
+html.number-game-active,html.number-game-active body{overscroll-behavior-y:none;overscroll-behavior-x:none}
+html:has(.number-game),body:has(.number-game){overscroll-behavior:none}
+.number-board-wrap,.number-board,.number-tile{touch-action:none;overscroll-behavior:contain}
+.number-direction-pad{width:min(100%,450px);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;touch-action:manipulation}
+.number-direction-pad .number-direction{display:grid;place-items:center;gap:3px;min-width:0;min-height:52px;padding:6px 3px;line-height:1;border:1px solid var(--line);touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.number-direction-arrow{font-family:system-ui,sans-serif;font-size:24px;font-weight:750;line-height:1;color:var(--personal-accent-text,var(--accent))}
+.number-direction small{font-size:10px;color:var(--muted)}
+@media(max-width:700px){
+ .number-direction-pad{width:min(100%,400px);gap:6px}
+ .number-direction-pad .number-direction{min-height:50px}
+ .number-play{gap:7px}
+ .number-board-wrap{width:min(100%,400px,max(180px,calc(100dvh - 320px)))}
+}
+
 </style></head>
 <body><div id="app"></div><div id="modal-root"></div><div class="toast" id="toast" role="status"></div>
 <div id="live-connection" hidden style="position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:8px;text-align:center;background:#7c304e;color:white;font-size:13px">서버에 연결할 수 없어요. 다시 연결하는 중입니다.</div>

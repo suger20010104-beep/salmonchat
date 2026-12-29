@@ -530,3 +530,38 @@ test('valid RGB themes are never rejected for low contrast; keep exact colors, t
  assert.deepEqual(project(recovered,a).state.users.find(u=>u.id===a).personalTheme,normalized);
  assert(!E.user(recovered,b).personalTheme);
 });
+
+test('game pass adds two solo attempts per ticket, never changes PvP quota and resets at KST midnight',async()=>{
+ const {d,a,b}=await setup(),old=Date.now;
+ const midnight=Date.parse('2026-12-31T00:00:00+09:00');Date.now=()=>midnight-1000;
+ try{
+  d.coins[a]=1000;await command(d,a,'attendance');
+  for(let i=0;i<5;i++)await command(d,a,'solo-start',{game:'number'});
+  await assert.rejects(command(d,a,'solo-start',{game:'mines',level:1}));
+  await assert.rejects(command(d,a,'gamepass',{amount:999}));
+  await assert.rejects(command(d,a,'buy',{type:'gamepass',price:1}));
+  await command(d,a,'buy',{type:'gamepass',price:300});await command(d,a,'buy',{type:'gamepass',price:300});
+  assert.equal(E.coinBalance(d,a),410);assert.equal(E.countGift(d,a,'gamepass'),2);
+  await assert.rejects(command(d,a,'buy',{type:'gamepass',price:300}),/이번 주 구매 한도/);
+  await command(d,a,'gamepass',{amount:999,mode:'pvp'});
+  assert.equal(E.dailyUsage(d,a).soloBonus,2);assert.equal(E.dailyLimit(d,a,'solo'),7);assert.equal(E.dailyLimit(d,a,'pvp'),5);
+  assert.equal(E.dailyUsage(d,a).solo,5);assert.equal(E.countGift(d,a,'gamepass'),1);
+  assert.equal(E.dailyLimit(d,b,'solo'),5);assert.equal(E.dailyUsage(d,a).attended,true);
+  await command(d,a,'solo-start',{game:'mines',level:1});await command(d,a,'solo-start',{game:'sudoku',level:1});
+  await assert.rejects(command(d,a,'solo-start',{game:'number'}));
+  await command(d,a,'gamepass');assert.equal(E.dailyLimit(d,a,'solo'),9);assert.equal(E.countGift(d,a,'gamepass'),0);
+  await assert.rejects(command(d,a,'gamepass'));
+  assert.equal(project(d,a).state.dailyUsage[a].soloBonus,4);assert(!project(d,b).state.dailyUsage[a]);assert.equal(E.weeklyPurchases(d,a).counts.gamepass,2);
+  await command(d,'master','grant',{member:a,type:'gamepass',quantity:1});
+  Date.now=()=>midnight;assert.equal(E.dailyLimit(d,a,'solo'),5);assert.equal(E.dailyUsage(d,a).solo,0);assert.equal(E.dailyUsage(d,a).soloBonus,0);assert.equal(E.dailyUsage(d,a).attended,false);assert.equal(E.countGift(d,a,'gamepass'),1);assert.equal(E.weeklyPurchases(d,a).counts.gamepass,2);
+  await command(d,a,'gamepass');assert.equal(E.dailyLimit(d,a,'solo'),7);assert.equal(E.dailyLimit(d,a,'pvp'),5);assert.equal(E.countGift(d,a,'gamepass'),0);
+ }finally{Date.now=old}
+});
+
+test('new game pass price migrates once without overwriting previously set prices or restoring an intentionally unavailable item',async()=>{
+ let d=freshState();d.coinPrices={theme:111,extend:99};d.coinPriceDefaultsVersion=1;
+ normalizeState(d);assert.deepEqual(d.coinPrices,{theme:111,extend:99,gamepass:300});assert.equal(d.coinPriceDefaultsVersion,2);
+ await command(d,'master','prices',{theme:111,extend:99,gamepass:350});assert.equal(E.coinPrice(normalizeState(d),'gamepass'),350);
+ await command(d,'master','prices',{theme:111,extend:99,gamepass:null});
+ assert.equal(E.coinPrice(normalizeState(d),'gamepass'),null);assert.equal(project(d,'master').state.coinPriceDefaultsVersion,2);
+});

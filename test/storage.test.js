@@ -105,3 +105,20 @@ test('existing D1 state acquires empty anonymous board and persists posts across
   assert.deepEqual((await new D1Store(db).load()).boardPosts,[]);
  }finally{Date.now=old;db.close()}
 });
+
+test('game pass price upgrade and redeemed allowance persist atomically across D1 reloads',async()=>{
+ const db=new LocalD1(),old=Date.now;
+ try{
+  const repo=new D1Store(db);await repo.load();let d=freshState();d.users.push({id:'u',nick:'회원',status:'approved',position:'M',alias:'별'});
+  d.coinPriceDefaultsVersion=1;delete d.coinPrices.gamepass;d.coinPrices.theme=123;d.coins.u=600;
+  Date.now=()=>Date.parse('2026-12-30T13:00:00+09:00');await repo.save(d);
+  let next=new D1Store(db);d=normalizeState(await next.load());assert.equal(d.coinPrices.gamepass,300);assert.equal(d.coinPrices.theme,123);
+  await command(d,'u','buy',{type:'gamepass',price:300});await next.save(d);
+  await command(d,'u','gamepass');db.failAt=1;await assert.rejects(next.save(d),/simulated D1 failure/);
+  db.failAt=null;next=new D1Store(db);d=normalizeState(await next.load());assert.equal(d.gifts.u.gamepass,1);assert.equal(d.dailyUsage.u?.soloBonus||0,0);
+  await command(d,'u','gamepass');await next.save(d);d=normalizeState(await new D1Store(db).load());
+  assert.equal(d.gifts.u.gamepass,0);assert.equal(d.dailyUsage.u.soloBonus,2);assert.equal(d.coins.u,300);
+  for(let i=0;i<7;i++)await command(d,'u','solo-start',{game:'number'});
+  await assert.rejects(command(d,'u','solo-start',{game:'number'}));
+ }finally{Date.now=old;db.close()}
+});

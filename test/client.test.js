@@ -446,3 +446,104 @@ test('new puzzle games render six home choices, live mine/flag controls and Sudo
  await a("sudokuInput(0)");a("assert.equal(puzzleState('sudoku').board[puzzleSelected],0);puzzleMemo=true");
  await a("sudokuInput(3)");a("assert.equal(puzzleState('sudoku').notes[puzzleSelected][0],3);assert(app.innerHTML.includes('sudoku-notes'));assert.equal(dailyRemaining(read(),getSession(),'solo'),3)");
 });
+
+test('game pass appears in shop and inventory, confirm use adds two to UI and enables solo games',async()=>{
+ let d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'추가권',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");
+ let id=a('getSession()');await command(d,'master','alias',{id,alias:'연어',approve:true});d.coins[id]=300;await a("liveFetch(null,true)");
+ a("openCoinShop();assert(app.innerHTML.includes('게임 횟수 추가권'));assert(app.innerHTML.includes('300'));assert(app.innerHTML.includes('data-type=\"gamepass\"'))");
+ await a("liveRequest('buy',{type:'gamepass',price:300},true)");
+ a("giftView='inventory';render();assert(app.innerHTML.includes('data-action=\"gift-use-gamepass\"'));navTo('home');assert(app.innerHTML.includes('횟수 추가권 사용'))");
+ for(let i=0;i<5;i++)await a("liveRequest('solo-start',{game:'number'},true)");
+ a("assert.equal(dailyRemaining(read(),getSession(),'solo'),0);assert.equal(dailyRemaining(read(),getSession(),'pvp'),5);liveHandleClick('gift-use-gamepass',{dataset:{}});assert(document.getElementById('modal-root').innerHTML.includes('2회 추가'));assert(document.getElementById('modal-root').innerHTML.includes('gamepass-confirm'))");
+ a("liveHandleClick('gamepass-confirm',{dataset:{}})");await a("liveChain");await new Promise(r=>setTimeout(r,5));
+ a("assert.equal(dailyLimit(read(),getSession(),'solo'),7);assert.equal(dailyRemaining(read(),getSession(),'solo'),2);assert.equal(dailyLimit(read(),getSession(),'pvp'),5);assert(app.innerHTML.includes(' / 7회'));assert(!app.innerHTML.includes('횟수 추가권 사용'));assert(quotaHeading(read(),currentUser(read()),'solo').includes('2/7회'));assert.equal(countGift(read(),getSession(),'gamepass'),0)");
+});
+
+test('minefield defaults to large tap targets for each difficulty, switches view without changing game, preserves viewport on updates',async()=>{
+ let d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'큰칸',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");
+ let id=a('getSession()');await command(d,'master','alias',{id,alias:'연어',approve:true});
+ await a("liveFetch(null,true)");a("selectMiniGame(read(),currentUser(read()),'mines')");
+ for(const [level,size,width] of [[1,9,386],[2,12,512],[4,16,680]]){
+  await a(`liveRequest('solo-start',{game:'mines',level:${level}},true)`);
+  a(`assert(app.innerHTML.includes('mine-layout-large'));assert(app.innerHTML.includes('--mine-min-width:${width}px'));assert.equal((app.innerHTML.match(/data-action="mine-cell"/g)||[]).length,${size*size});assert(app.innerHTML.indexOf('data-mode="flag"')<app.innerHTML.indexOf('id="mine-board-scroll"'))`);
+ }
+ a(`let mineId=puzzleState('mines').roundId,mineTurns=dailyRemaining(read(),getSession(),'solo');
+ let viewport={dataset:{round:mineId,layout:'large'},scrollLeft:185,scrollTop:110};
+ const getFixture=document.getElementById;document.getElementById=id=>id==='mine-board-scroll'?viewport:getFixture(id);
+ let markup=app.innerHTML;
+ Object.defineProperty(app,'innerHTML',{configurable:true,get(){return markup},set(value){markup=value;viewport={dataset:{round:mineId,layout:mineCompact?'fit':'large'},scrollLeft:0,scrollTop:0}}});
+ render();assert.equal(viewport.scrollLeft,185);assert.equal(viewport.scrollTop,110);
+ `);
+ await a("puzzleMove('mines','flag',254)");
+ await a("puzzleMove('mines','open',255)");
+ a(`assert.equal(viewport.scrollLeft,185);assert.equal(viewport.scrollTop,110);assert.equal(puzzleState('mines').cells[255],0);
+ liveHandleClick('mine-view',{dataset:{layout:'fit'}});assert(mineCompact);assert(app.innerHTML.includes('mine-layout-fit'));assert.equal(viewport.scrollLeft,0);assert.equal(viewport.scrollTop,0);
+ liveHandleClick('mine-view',{dataset:{layout:'large'}});assert(!mineCompact);assert(app.innerHTML.includes('mine-layout-large'));assert.equal(puzzleState('mines').roundId,mineId);assert.equal(dailyRemaining(read(),getSession(),'solo'),mineTurns);
+ const snapshot=captureMineScroll();snapshot.round='other-round';snapshot.left=300;snapshot.top=300;restoreMineScroll(snapshot);assert.equal(viewport.scrollLeft,0);assert.equal(viewport.scrollTop,0);
+ let hidden=puzzleState('mines').cells.indexOf('hidden'),target={closest:()=>({dataset:{cell:String(hidden)},disabled:false})};assert(hidden>=0);
+ const context=handlers.contextmenu.at(-1);
+ window.matchMedia=()=>({matches:true});context({target,preventDefault(){}});assert.equal(livePending,0);
+ context({target,pointerType:'mouse',preventDefault(){}})`);
+ await a("liveChain");await new Promise(r=>setTimeout(r,5));
+ a("assert.equal(puzzleState('mines').cells[hidden],'flag')");
+});
+
+test('minefield styles reserve forty pixel targets in normal view and constrain overflow to the board',()=>{
+ let css=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ assert.match(css,/\.mine-board-scroll\{[^}]*overflow:auto[^}]*touch-action:pan-x pan-y/);
+ assert.match(css,/\.mine-board-scroll \.mine-board\.mine-layout-large\{min-width:var\(--mine-min-width\)\}/);
+ assert.match(css,/\.mine-board-scroll \.mine-board\.mine-layout-fit\{min-width:0\}/);
+ assert.match(css,/\.mine-board-scroll \.mine-board\{[^}]*gap:2px;padding:3px/);
+ assert.match(css,/\.puzzle-game\.mines-game\{[^}]*grid-template-columns:minmax\(0,1fr\)/);
+});
+
+test('2048 direction buttons send validated moves, stable polling does not repaint tiles, and a second device resumes the same round',async()=>{
+ const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'2048버튼',password:'goodpass123',relationship:'없음',position:'M',appeal:'안녕'},true)");let id=a('getSession()');
+ await command(d,'master','alias',{id,alias:'연어',approve:true});
+ await a("liveFetch(null,true)");
+ a(`let boardWrites=0,boardHTML='',numberBoardFixture={get innerHTML(){return boardHTML},set innerHTML(v){boardWrites++;boardHTML=v}},rootClasses=new Set(),previousGet=document.getElementById;
+ document.getElementById=n=>n==='number-board'?numberBoardFixture:previousGet(n);
+ document.documentElement={classList:{toggle(k,v){if(v)rootClasses.add(k);else rootClasses.delete(k)}},scrollTop:0};
+ openNumberGame(read(),currentUser(read()));
+ assert(rootClasses.has('number-game-active'));
+ assert.equal((app.innerHTML.match(/data-action="number-direction"/g)||[]).length,4);
+ assert.equal((app.innerHTML.match(/data-action="number-direction"[^>]*disabled/g)||[]).length,4)`);
+ for(let i=0;i<5;i++)await a("liveRequest('solo-start',{game:'number'},true)");
+ const g=d.solos[id].g;g.board=Array.from({length:5},()=>Array(5).fill(0));g.board[0][0]=g.board[0][1]=2;
+ await a("liveFetch(null,{},false)");
+ a(`assert.equal((app.innerHTML.match(/data-action="number-direction"[^>]*disabled/g)||[]).length,0);assert.equal(dailyRemaining(read(),getSession(),'solo'),0);
+ let writesBefore=boardWrites;paintNumberGame();paintNumberGame();assert.equal(boardWrites,writesBefore);
+ for(const direction of ['left','up','down','right'])assert(app.innerHTML.includes('data-direction="'+direction+'"'));
+ liveHandleClick('number-direction',{dataset:{direction:'left'}})`);
+ await a("liveChain");await new Promise(r=>setTimeout(r,5));
+ a(`assert.equal(numberSession.board[0][0],4);assert.equal(numberSession.score,4);assert.equal(numberSession.moves,1);assert(boardWrites>writesBefore);writesBefore=boardWrites`);
+ await a("liveFetch(null,{},false)");a("assert.equal(boardWrites,writesBefore)");
+ a("assert.equal(numberMove('fake'),false);document.visibilityState='hidden';handlers.visibilitychange.at(-1)();assert.equal(livePending,0);document.visibilityState='visible'");
+ assert.equal(d.solos[id].g.status,'playing');
+ const b=client(d);await new Promise(r=>setTimeout(r,5));await b("liveRequest('login',{nick:'2048버튼',password:'goodpass123'},true)");
+ b(`assert(!/data-game="number"[^>]*disabled/.test(app.innerHTML));selectMiniGame(read(),currentUser(read()),'number');assert.equal(page,'numbergame');assert.equal(numberSession.status,'playing');assert.equal(numberSession.moves,1);assert.equal(numberSession.score,4);assert.equal(dailyRemaining(read(),getSession(),'solo'),0)`);
+ assert.equal(b('numberSession.roundId'),g.roundId);
+});
+
+test('2048 touch guard suppresses pull to refresh and board browser gestures, allows normal page scroll and clears on exit',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`page='numbergame';document.documentElement={scrollTop:0};document.body={scrollTop:0};window.scrollY=0;let prevented=0;
+ const boardTarget={closest:s=>s==='.number-board-wrap'?{}:null},outsideTarget={closest:()=>null};
+ const touch=(y,target=outsideTarget,cancelable=true)=>({touches:[{identifier:4,clientY:y}],target,cancelable,preventDefault(){prevented++}});
+ beginNumberTouch(touch(100,boardTarget));protectNumberTouch(touch(70,boardTarget));protectNumberTouch(touch(130,boardTarget));assert.equal(prevented,2);endNumberTouch();
+ beginNumberTouch(touch(100));protectNumberTouch(touch(70));assert.equal(prevented,2);protectNumberTouch(touch(140));assert.equal(prevented,3);
+ window.scrollY=90;protectNumberTouch(touch(160));assert.equal(prevented,3);
+ endNumberTouch();protectNumberTouch(touch(180));assert.equal(prevented,3);
+ window.scrollY=0;beginNumberTouch(touch(100,boardTarget));page='home';protectNumberTouch(touch(150,boardTarget));assert.equal(prevented,3);
+ page='numbergame';beginNumberTouch(touch(100,boardTarget));protectNumberTouch(touch(150,boardTarget,false));assert.equal(prevented,3);
+ endNumberTouch();assert.equal(numberTouchGuard,null)
+ `);
+ const css=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ assert.match(css,/html\.number-game-active,html\.number-game-active body\{overscroll-behavior-y:none/);
+ assert.match(css,/\.number-direction-pad\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
+ assert.match(css,/\.number-direction-pad \.number-direction\{[^}]*min-height:52px/);
+ assert.match(code,/addEventListener\('touchmove',protectNumberTouch,\{passive:false,capture:true\}\)/);
+});

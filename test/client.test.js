@@ -378,3 +378,56 @@ test('swipe admin date form, member cards, touch gesture and button connect mutu
   await master("liveFetch(null,{},true)");master("assert(app.innerHTML.includes('상호 좋아요 매칭 1쌍'));assert(app.innerHTML.includes('지급'));assert(app.innerHTML.includes('다음 일정 미등록'))");
  }finally{Date.now=old}
 });
+
+test('theme editor accepts low contrast, previews independent readable text, and applies per-surface colors without altering selected RGB',async()=>{
+ const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'테마가독성',password:'goodpass123',relationship:'없음',position:'M',appeal:'안녕'},true)");
+ const id=a('getSession()');
+ await command(d,'master','alias',{id,alias:'연어',approve:true});
+ await command(d,'master','grant',{member:id,type:'theme',quantity:2});await a("liveFetch(null,{},true)");
+ a(`const props=new Map(),previewProps=new Map(),attrs=new Set();
+ document.documentElement={style:{setProperty(k,v){props.set(k,v)},removeProperty(k){props.delete(k)}},setAttribute(k){attrs.add(k)},removeAttribute(k){attrs.delete(k)}};
+ const low={background:'#ffffff',panel:'#101010',accent:'#ffffff',text:'#ffffff'};
+ assert.equal(themeError(low),'');assert.equal(themeError({...low,text:'#x'}),'네 가지 색상을 RGB 0~255 범위에서 선택해 주세요.');
+ assert.equal(contrastText('#ffffff','#000000'),'#ffffff');
+ for(const p of [low,{background:'#101010',panel:'#ffffff',accent:'#101010',text:'#101010'},{background:'#777777',panel:'#777777',accent:'#777777',text:'#777777'},{background:'#92d3ff',panel:'#ffe1ee',accent:'#aaaaaa',text:'#eeeeee'},DEFAULT_THEME]){
+  const vars=themeTextStyles(p);
+  for(const source of THEME_TEXT_SURFACES){
+   const bg=mapThemeColor(source,p);
+   for(const role of ['ink','muted','accent'])assert(contrastRatio(vars['--personal-'+role+'-h'+source.slice(1)],bg)>=4.5,source+' '+role);
+  }
+  const sample=themeSampleStyles(p);assert.equal(sample['--sample-bg'],p.background);assert.equal(sample['--sample-panel'],p.panel);assert.equal(sample['--sample-accent'],p.accent);
+  assert(contrastRatio(sample['--sample-text'],p.background)>=4.5);assert(contrastRatio(sample['--sample-panel-text'],p.panel)>=4.5);assert(contrastRatio(sample['--sample-muted'],p.panel)>=4.5);
+  assert(contrastRatio(sample['--sample-on'],p.accent)>=4.5);
+ }
+ const preview=previewThemeMarkup(low);assert(preview.includes('--sample-muted:'));assert(preview.includes('--sample-panel-text:'));
+ themeEditor(read(),currentUser(read()));assert(document.getElementById('modal-root').innerHTML.includes('자동 보정'));
+ const submit={disabled:false},err={textContent:''},rgbFields=Object.fromEntries(THEME_ROLES.map(([k])=>[k,colorRGB(low[k]).map(value=>({value:String(value)}))]));
+ const draft={id:'personal-theme-form',values:{},querySelector(sel){if(sel.includes('submit'))return submit;if(sel==='#theme-live-error')return err;if(sel==='#personal-theme-preview')return {style:{setProperty(k,v){previewProps.set(k,v)}}};return null},querySelectorAll(sel){const k=sel.split('"')[1];return rgbFields[k]||[]}};
+ updateThemePreview(draft);assert.equal(submit.disabled,false);assert.equal(err.textContent,'');assert(contrastRatio(previewProps.get('--sample-muted'),low.panel)>=4.5);
+ rgbFields.text[0].value='256';updateThemePreview(draft);assert(submit.disabled);assert(err.textContent.includes('0부터 255'));
+ rgbFields.text[0].value='255';updateThemePreview(draft);assert.equal(submit.disabled,false);
+ `);
+ await a("handlers.submit[0]({target:draft,preventDefault(){}})");
+ assert.deepEqual(d.users.find(u=>u.id===id).personalTheme,{background:'#ffffff',panel:'#101010',accent:'#ffffff',text:'#ffffff'});
+ assert.equal(d.gifts[id].theme,1);
+ a(`assert(attrs.has('data-custom-theme'));assert.equal(props.get('--theme-h09090b'),low.background);assert.equal(props.get('--theme-h151416'),low.panel);assert.equal(props.get('--theme-hf9f5f8'),low.text);assert.equal(props.get('--theme-hff84b2'),low.accent);
+ assert(contrastRatio(props.get('--personal-muted-h09090b'),low.background)>=4.5);assert(contrastRatio(props.get('--personal-muted-h151416'),low.panel)>=4.5);assert.notEqual(props.get('--personal-muted-h09090b'),props.get('--personal-muted-h151416'));
+ assert(contrastRatio(props.get('--personal-ink-h09090b'),low.background)>=4.5);
+ `);
+ await a("liveRequest('logout',{},true)");a("assert(!attrs.has('data-custom-theme'));assert(!props.has('--personal-muted-h151416'));assert(!props.has('--personal-ink-h09090b'));assert(!props.has('--personal-gradient-h422638'))");
+});
+
+test('연어팅 name is consistent in login, brand, mobile metadata and personalization previews without changing deployment identifiers',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ assert(html.includes('<title>연어팅 · 주말 랜덤채팅</title>'));
+ assert(html.includes('name="application-name" content="연어팅"'));
+ assert(html.includes('name="apple-mobile-web-app-title" content="연어팅"'));
+ assert(html.includes(encodeURIComponent('연어팅')));
+ assert(!html.includes('연어채팅'));assert(!code.includes('연어채팅'));
+ a(`assert(brand().includes('연어팅'));assert(app.innerHTML.includes('연어팅'));assert(previewThemeMarkup(DEFAULT_THEME).includes('연어팅'))`);
+ const worker=fs.readFileSync(new URL('../backend/wrangler.jsonc',import.meta.url),'utf8');
+ const pages=fs.readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8');
+ assert(worker.includes('"name": "salmon-chat"'));assert(worker.includes('"database_name": "salmonchat"'));assert(pages.includes('"service": "salmon-chat"'));
+});

@@ -511,3 +511,22 @@ test('Monday anonymous board enforces KST writing, protects authors, allows year
   assert.equal(project(d,b).state.boardPosts.length,2);assert.equal(d.boardPosts[1].id,remaining.id);
  }finally{Date.now=old}
 });
+
+test('valid RGB themes are never rejected for low contrast; keep exact colors, ticket and account protections',async()=>{
+ const {d,a,b}=await setup();
+ await command(d,'master','grant',{member:a,type:'theme',quantity:3});
+ const same={background:'#777777',panel:'#777777',accent:'#777777',text:'#777777'};
+ const split={background:'#FFFFFF',panel:'#000000',accent:'#FFFFFF',text:'#FFFFFF'};
+ assert.equal(E.themeError(same),'');assert.equal(E.themeError(split),'');
+ await command(d,a,'theme',{theme:same});
+ assert.deepEqual(E.user(d,a).personalTheme,same);assert.equal(E.countGift(d,a,'theme'),2);
+ await assert.rejects(command(d,a,'theme',{theme:same}));assert.equal(E.countGift(d,a,'theme'),2);
+ await assert.rejects(command(d,a,'theme',{theme:{...same,text:'#123'}}));assert.equal(E.countGift(d,a,'theme'),2);
+ await assert.rejects(command(d,b,'theme',{theme:split}));assert(!E.user(d,b).personalTheme);
+ await command(d,a,'theme',{theme:split});
+ const normalized={background:'#ffffff',panel:'#000000',accent:'#ffffff',text:'#ffffff'};
+ assert.deepEqual(E.user(d,a).personalTheme,normalized);assert.equal(E.countGift(d,a,'theme'),1);
+ const recovered=normalizeState(JSON.parse(JSON.stringify(d)));
+ assert.deepEqual(project(recovered,a).state.users.find(u=>u.id===a).personalTheme,normalized);
+ assert(!E.user(recovered,b).personalTheme);
+});

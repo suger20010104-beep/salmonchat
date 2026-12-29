@@ -269,7 +269,9 @@ const MINI_GAMES=[
  {id:'blocks',name:'연어 블록',kind:'낙하형 블록 퍼즐',icon:'blocks',reward:{metric:'lines',unit:'줄',tiers:[[30,10],[50,20],[70,30],[100,50]]}},
  {id:'number',name:'연어 숫자 퍼즐',kind:'2048 계열 숫자 퍼즐',icon:'number',reward:{metric:'score',unit:'점',tiers:[[3000,10],[5000,20],[7000,30],[10000,50]],tileBonus:{threshold:2048,coins:50}}},
  {id:'omok',name:'오목',kind:'AI 대전',icon:'omok',reward:{metric:'win',difficultyRewards:DIFFICULTY_REWARDS}},
- {id:'spider',name:'스파이더 카드게임',kind:'카드게임',icon:'cards',reward:{metric:'win',difficultyRewards:DIFFICULTY_REWARDS}}
+ {id:'spider',name:'스파이더 카드게임',kind:'카드게임',icon:'cards',reward:{metric:'win',difficultyRewards:DIFFICULTY_REWARDS}},
+ {id:'mines',name:'지뢰찾기',kind:'논리 퍼즐',icon:'mines',reward:{metric:'win',difficultyRewards:DIFFICULTY_REWARDS}},
+ {id:'sudoku',name:'스도쿠',kind:'숫자 논리 퍼즐',icon:'sudoku',reward:{metric:'win',difficultyRewards:DIFFICULTY_REWARDS}}
 ];
 const BLOCK_COLS=9,BLOCK_ROWS=18,BLOCK_SHAPE_VERSION=2;
 // Seven mathematical four-cell polyominoes, with the app's original board and colors.
@@ -552,3 +554,46 @@ function settleMiniGameReward(d,userId,gameId,roundId,result){let u=user(d,userI
 function pvpSettle(d,m){if(m.status!=='finished'||m.settled)return false;let changed=false;for(let id of m.players){if(!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id))continue;let won=m.winner===id,coins=won?PVP_REWARD:0;if(coins&&!coinChange(d,id,coins,'미니게임 보상',MINI_GAMES.find(x=>x.id===m.game).name+' · 유저 대결 승리'))continue;d.miniGameResults.push({id:uid(),userId:id,gameId:m.game,roundId:m.id,mode:'pvp',metric:'win',value:won,coins,finishedAt:now(d)});changed=true}m.settled=m.players.every(id=>!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id));return changed||m.settled}
 
 export {swipeSchedule,swipeDateStart,nextSwipeBoundary,swipeProjection,swipeVote,swipeEnrollment,ensureSwipeRound,settleSwipeRound,POSITIONS,normalizePosition,priorityPosition,compatiblePositions,positionPairs,H,uid,now,dayIdx,open,matchWindow,nextMatchBoundary,canQueue,roomMatchSlot,activeInSlot,processMatching,enqueueMatch,DAILY_GAME_LIMIT,ATTENDANCE_REWARD,kstDate,dailyUsage,consumeDaily,claimAttendance,user,active,activeRooms,opposite,GIFT_TYPES,DEFAULT_COIN_PRICES,DEFAULT_THEME,THEME_ROLES,PERSONAL_FONTS,DIFFICULTY_REWARDS,MINI_GAMES,BLOCK_COLS,BLOCK_ROWS,BLOCK_SHAPE_VERSION,NUMBER_SIZE,SPIDER_COLUMNS,OMOK_SIZE,PVP_TARGET,PVP_REWARD,PVP_TIMEOUT,initial,settleMiniGameReward,pvpSettle,endRoom,clean,createRoom,peerName,hasIdentityAccess,identityRequest,pendingExtension,canRequestIdentity,canRequestExtension,refundChatTicket,refundPendingChatTickets,requestIdentity,acceptReveal,declineIdentity,extendRoom,declineExtension,addNote,countGift,totalGifts,pendingPriority,giftChange,grantGift,selectionStatus,canUseDesignated,approvedOthers,validPriority,isSaturday,nextSaturdayDate,saturdayKey,saturdayAnswers,satAnswer,saturdayEligible,sameSaturdayAnswer,getPersonalTheme,luminance,contrastRatio,themeError,gameMaxReward,calculateGameReward,coinBalance,coinChange,coinPrice,WEEKLY_ITEM_LIMIT,kstWeekStart,weeklyPurchases,emptyBlockRow,newBlockState,blockRandom,blockBag,blockBounds,blockFits,placeBlockKind,spawnBlock,holdBlock,shiftBlock,rotateBlock,blockDropDistance,clearBlockRows,lockBlock,blockGravity,newNumberState,mergeNumberLine,numberCoordinates,numberCanMove,numberSpawn,applyNumberMove,newSpiderState,spiderDeck,spiderInitialize,spiderRun,spiderCanMove,spiderReveal,spiderCollect,spiderWon,spiderSnapshot,spiderRemember,spiderAfterAction,applySpiderMove,applySpiderDeal,applySpiderUndo,findSpiderHint,newOmokState,omokIn,omokLineWin,omokCandidates,omokPotential,omokRank,omokWithStone,omokChooseAI,applyOmokStone,pvpEligible,pvpActiveMatch,pvpOther,pvpFinish,newPvpMatch,pvpPruneQueue,pvpJoinState,pvpLeaveState,pvpDecideBlocks,pvpAdvanceBlocks,pvpApplyBlock,pvpApplyOmok,pvpTouch};
+
+// Original minefield and Sudoku puzzles. Only the server stores hidden answers.
+const MINE_LEVELS={1:[9,10],2:[12,24],4:[16,40]};
+const SUDOKU_LEVELS={1:40,2:34,4:28};
+function puzzleShuffle(values){let out=[...values],random=crypto.getRandomValues(new Uint32Array(out.length));for(let i=out.length-1;i>0;i--){let j=Math.floor(random[i]/4294967296*(i+1));[out[i],out[j]]=[out[j],out[i]]}return out}
+function newMinesState(ownerId,difficulty){let [size,mineCount]=MINE_LEVELS[difficulty];return {ownerId,roundId:uid(),difficulty,status:'playing',size,mineCount,mines:null,cells:Array(size*size).fill('hidden'),revealed:0,flags:0,won:false,moves:0}}
+function mineNeighbors(size,index){let row=Math.floor(index/size),col=index%size,out=[];for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++)if((dr||dc)&&row+dr>=0&&row+dr<size&&col+dc>=0&&col+dc<size)out.push((row+dr)*size+col+dc);return out}
+function applyMineAction(g,action,index){
+ if(g.status!=='playing'||g.won||g.lost||!Number.isInteger(index)||index<0||index>=g.cells.length)return false;
+ let cell=g.cells[index];
+ if(action==='flag'){if(cell==='flag'){g.cells[index]='hidden';g.flags--}else if(cell==='hidden'&&g.flags<g.mineCount){g.cells[index]='flag';g.flags++}else return false;g.moves++;return true}
+ if(action!=='open'||cell!=='hidden')return false;
+ if(!g.mines){let safe=new Set([index,...mineNeighbors(g.size,index)]),places=puzzleShuffle(g.cells.map((_,i)=>i).filter(i=>!safe.has(i))).slice(0,g.mineCount);g.mines=Array(g.cells.length).fill(false);for(let i of places)g.mines[i]=true}
+ g.moves++;
+ if(g.mines[index]){g.lost=true;g.cells=g.cells.map((c,i)=>i===index?'hit':g.mines[i]?'mine':c==='flag'?'wrong-flag':c);return true}
+ let queue=[index];for(let j=0;j<queue.length;j++){let i=queue[j];if(g.cells[i]!=='hidden'||g.mines[i])continue;let neighbors=mineNeighbors(g.size,i),n=neighbors.filter(k=>g.mines[k]).length;g.cells[i]=n;g.revealed++;if(!n)queue.push(...neighbors.filter(k=>g.cells[k]==='hidden'))}
+ if(g.revealed===g.cells.length-g.mineCount){g.won=true;g.cells=g.cells.map((c,i)=>g.mines[i]?'flag':c);g.flags=g.mineCount}return true
+}
+const sudokuBox=i=>Math.floor(i/27)*3+Math.floor(i%9/3);
+function countSudokuSolutions(values,limit=2){
+ let board=[...values],rows=Array(9).fill(0),cols=Array(9).fill(0),boxes=Array(9).fill(0),nodes=0,count=0;
+ for(let i=0;i<81;i++)if(board[i]){let r=Math.floor(i/9),c=i%9,b=sudokuBox(i),bit=1<<board[i];if((rows[r]|cols[c]|boxes[b])&bit)return 0;rows[r]|=bit;cols[c]|=bit;boxes[b]|=bit}
+ function visit(){if(count>=limit)return;if(++nodes>50000){count=limit;return}let best=-1,mask=0,min=10;for(let i=0;i<81;i++)if(!board[i]){let available=0x3fe&~(rows[Math.floor(i/9)]|cols[i%9]|boxes[sudokuBox(i)]),n=0;for(let x=available;x;x&=x-1)n++;if(!n)return;if(n<min){best=i;mask=available;min=n;if(n===1)break}}
+ if(best<0){count++;return}let r=Math.floor(best/9),c=best%9,b=sudokuBox(best);while(mask&&count<limit){let bit=mask&-mask;mask^=bit;board[best]=31-Math.clz32(bit);rows[r]|=bit;cols[c]|=bit;boxes[b]|=bit;visit();rows[r]^=bit;cols[c]^=bit;boxes[b]^=bit;board[best]=0}}
+ visit();return count
+}
+function newSudokuState(ownerId,difficulty){
+ let target=SUDOKU_LEVELS[difficulty],best=null;
+ for(let attempt=0;attempt<3;attempt++){
+ let digits=puzzleShuffle([1,2,3,4,5,6,7,8,9]),order=()=>puzzleShuffle([0,1,2]).flatMap(b=>puzzleShuffle([0,1,2]).map(x=>b*3+x)),rows=order(),cols=order();
+ let solution=rows.flatMap(r=>cols.map(c=>digits[(r*3+Math.floor(r/3)+c)%9])),puzzle=[...solution],clues=81;
+ for(let i of puzzleShuffle(Array.from({length:81},(_,i)=>i))){if(clues===target)break;puzzle[i]=0;if(countSudokuSolutions(puzzle)===1)clues--;else puzzle[i]=solution[i]}
+ if(!best||clues<best.clues)best={solution,puzzle,clues};if(clues===target)break
+ }
+ return {ownerId,roundId:uid(),difficulty,status:'playing',...best,board:[...best.puzzle],notes:Array.from({length:81},()=>[]),won:false,moves:0}
+}
+function applySudokuAction(g,action,index,value){
+ if(g.status!=='playing'||g.won||!Number.isInteger(index)||index<0||index>=81||g.puzzle[index]||!Number.isInteger(value)||value<0||value>9)return false;
+ if(action==='note'){if(g.board[index]||!value)return false;let notes=g.notes[index];g.notes[index]=notes.includes(value)?notes.filter(n=>n!==value):[...notes,value].sort();return true}
+ if(action!=='set')return false;
+ g.board[index]=value;g.notes[index]=[];g.moves++;g.won=g.board.every((n,i)=>n===g.solution[i]);return true
+}
+export {MINE_LEVELS,SUDOKU_LEVELS,newMinesState,applyMineAction,mineNeighbors,newSudokuState,applySudokuAction,countSudokuSolutions};

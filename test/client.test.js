@@ -431,3 +431,18 @@ test('연어팅 name is consistent in login, brand, mobile metadata and personal
  const pages=fs.readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8');
  assert(worker.includes('"name": "salmon-chat"'));assert(worker.includes('"database_name": "salmonchat"'));assert(pages.includes('"service": "salmon-chat"'));
 });
+
+test('new puzzle games render six home choices, live mine/flag controls and Sudoku keypad',async()=>{
+ let d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'퍼즐',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");let id=a('getSession()');await command(d,'master','alias',{id,alias:'퍼즐',approve:true});await a("liveFetch(null,true)");
+ a("assert(app.innerHTML.includes('지뢰찾기'));assert(app.innerHTML.includes('스도쿠'));selectMiniGame(read(),currentUser(read()),'mines');assert.equal(page,'minesgame');assert(app.innerHTML.includes('난이도 선택'));assert(app.innerHTML.includes('16×16'))");
+ await a("liveRequest('solo-start',{game:'mines',level:1},true)");
+ a("assert(app.innerHTML.includes('mine-board'));assert.equal((app.innerHTML.match(/data-action=\"mine-cell\"/g)||[]).length,81);assert(!('mines' in puzzleState('mines')))");
+ await a("puzzleMove('mines','open',0)");a("assert.equal(puzzleState('mines').cells[0],0);assert(app.innerHTML.includes('mine-open'));liveHandleClick('puzzle-mode',{dataset:{mode:'flag'}});assert(puzzleFlag)");
+ await a("liveSoloAction('mines','finish',{},true)");a("navTo('home');selectMiniGame(read(),currentUser(read()),'sudoku');assert.equal(page,'sudokugame')");
+ await a("liveRequest('solo-start',{game:'sudoku',level:2},true)");
+ a("assert.equal((app.innerHTML.match(/data-action=\"sudoku-cell\"/g)||[]).length,81);assert(app.innerHTML.includes('sudoku-pad'));assert(!('solution' in puzzleState('sudoku')));puzzleSelected=puzzleState('sudoku').puzzle.indexOf(0)");
+ await a("sudokuInput(5)");a("assert.equal(puzzleState('sudoku').board[puzzleSelected],5)");
+ await a("sudokuInput(0)");a("assert.equal(puzzleState('sudoku').board[puzzleSelected],0);puzzleMemo=true");
+ await a("sudokuInput(3)");a("assert.equal(puzzleState('sudoku').notes[puzzleSelected][0],3);assert(app.innerHTML.includes('sudoku-notes'));assert.equal(dailyRemaining(read(),getSession(),'solo'),3)");
+});

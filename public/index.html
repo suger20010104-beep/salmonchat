@@ -398,6 +398,40 @@ html .theme-sample{color:var(--sample-text)}
 html .theme-sample-card{color:var(--sample-panel-text,var(--sample-text))}
 html .modal .theme-sample-card p,html[data-custom-theme] .modal .theme-sample-card p{color:var(--sample-muted)}
 
+
+/* Theme-aware original puzzle boards; no fixed mobile width. */
+.art-mines,.art-sudoku{display:grid;grid-template-columns:repeat(2,1fr);gap:3px;padding:4px}
+.art-mines b,.art-sudoku b{display:grid;place-items:center;border-radius:3px;background:var(--panel);border:1px solid var(--line);font-size:13px;line-height:1;color:var(--personal-accent-text,var(--accent))}
+.puzzle-game{max-width:650px}.puzzle-entry,.puzzle-play{display:grid;gap:14px;min-width:0}
+.puzzle-entry>p{line-height:1.65}.puzzle-levels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.puzzle-level{min-width:0;display:grid;gap:8px;text-align:left;padding:14px 10px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);color:var(--ink)}
+.puzzle-level:hover:not(:disabled){border-color:var(--accent)}.puzzle-level strong{font-size:17px}.puzzle-level span{font-size:11px;color:var(--muted)}.puzzle-level b{font-size:13px;color:var(--personal-accent-text,var(--accent))}
+.puzzle-stats{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.puzzle-stat{padding:10px 12px;border:1px solid var(--line);border-radius:12px;display:grid;gap:3px;background:var(--panel2)}
+.puzzle-stat span{font-size:12px;color:var(--muted)}.puzzle-stat strong{font-size:20px;font-variant-numeric:tabular-nums}
+.mine-board,.sudoku-board{width:100%;max-width:490px;display:grid;gap:2px;margin-inline:auto;touch-action:manipulation;user-select:none;-webkit-touch-callout:none}
+.mine-board{grid-template-columns:repeat(var(--mine-size),minmax(0,1fr));padding:3px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.mine-cell,.sudoku-cell{aspect-ratio:1;min-width:0;min-height:0;width:100%;padding:0;display:grid;place-items:center;line-height:1;cursor:pointer;font-family:inherit;font-weight:800;font-variant-numeric:tabular-nums;touch-action:manipulation;user-select:none;-webkit-tap-highlight-color:transparent}
+.mine-cell{border-radius:3px;background:var(--panel2);color:var(--ink);border:1px solid var(--line);font-size:clamp(10px,3.5vw,20px)}
+.mine-cell:disabled{opacity:1;cursor:default}.mine-cell.mine-open{background:var(--panel);color:var(--personal-accent-text,var(--accent));border-color:transparent}
+.mine-cell.mine-flag,.mine-cell.mine-mine,.mine-cell.mine-hit,.mine-cell.mine-wrong-flag{color:var(--personal-accent-text,var(--accent))}
+.mine-cell.mine-hit{background:var(--accent);color:var(--bg)}.mine-cell:not(:disabled):hover{border-color:var(--accent)}
+.sudoku-board{grid-template-columns:repeat(9,minmax(0,1fr));gap:0;border:2px solid var(--accent);border-radius:7px;overflow:hidden;background:var(--panel)}
+.sudoku-cell{position:relative;background:var(--panel);color:var(--personal-accent-text,var(--accent));border:0;border-right:1px solid var(--line);border-bottom:1px solid var(--line);font-size:clamp(15px,5vw,27px)}
+.sudoku-cell.given{background:var(--panel2);color:var(--ink);font-weight:900}.sudoku-cell.box-right{border-right:2px solid var(--accent)}.sudoku-cell.box-bottom{border-bottom:2px solid var(--accent)}
+.sudoku-cell.selected{outline:2px solid var(--accent);outline-offset:-3px;z-index:1;background:color-mix(in srgb,var(--panel) 80%,var(--accent))}
+.sudoku-cell.conflict{text-decoration:underline wavy;text-decoration-thickness:1px}
+.sudoku-notes{width:90%;height:90%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr));align-items:center;text-align:center}
+.sudoku-notes i{font-size:clamp(7px,2vw,12px);font-style:normal;font-weight:500;color:var(--muted)}
+.sudoku-pad{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:4px;width:100%;max-width:490px;margin-inline:auto}
+.sudoku-pad .btn{min-width:0;padding:9px 0;font-size:19px;min-height:42px}
+.puzzle-controls{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%;max-width:490px;margin-inline:auto}.puzzle-controls .btn{min-height:42px}
+.puzzle-footer{justify-content:space-between;flex-wrap:wrap}.puzzle-result{display:grid;gap:8px;text-align:center}.puzzle-result strong{font-size:25px;color:var(--personal-accent-text,var(--accent))}
+html[data-custom-theme] :where(.puzzle-level,.puzzle-stat,.mine-cell:not(.mine-open),.sudoku-cell.given){--ink:var(--personal-ink-h1d1a1e);--muted:var(--personal-muted-h1d1a1e);--personal-accent-text:var(--personal-accent-h1d1a1e)}
+html[data-custom-theme] :where(.mine-cell.mine-open,.sudoku-cell:not(.given),.art-mines b,.art-sudoku b){--ink:var(--personal-ink-h151416);--muted:var(--personal-muted-h151416);--personal-accent-text:var(--personal-accent-h151416)}
+.mine-cell.mine-hit{color:var(--bg)}
+@media(max-width:480px){.puzzle-game{gap:9px}.puzzle-entry,.puzzle-play{padding:9px;gap:9px}.puzzle-levels{gap:5px}.puzzle-level{padding:10px 6px;gap:6px}.puzzle-level span{font-size:10px}.puzzle-stat{padding:7px 9px}.puzzle-stat strong{font-size:18px}.mine-board{gap:1px;padding:2px}.mine-cell{font-size:clamp(10px,3.2vw,16px)}.sudoku-pad .btn{min-height:42px;font-size:16px}.puzzle-footer .tiny{font-size:10px}}
+
 </style></head>
 <body><div id="app"></div><div id="modal-root"></div><div class="toast" id="toast" role="status"></div>
 <div id="live-connection" hidden style="position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:8px;text-align:center;background:#7c304e;color:white;font-size:13px">서버에 연결할 수 없어요. 다시 연결하는 중입니다.</div>

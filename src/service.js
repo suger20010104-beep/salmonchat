@@ -53,11 +53,29 @@ function boardProjection(d,id){
  if(id!=='master'&&E.user(d,id)?.status!=='approved')return [];
  return (d.boardPosts||[]).map(p=>({id:p.id,message:p.message,createdAt:p.createdAt,canDelete:id==='master'||p.authorId===id}));
 }
+// Signup names are visible only to the two game participants. Use a
+// match-scoped opponent key so the name cannot be directly joined to a
+// chat/member-list account ID. No change to persisted matches or commands.
+function projectPvpMatch(d,m,id){
+ const rival=E.pvpOther(m,id),rivalRef='opponent:'+m.id,ref=p=>p===rival?rivalRef:p;
+ const c=structuredClone(m);
+ c.players=m.players.map(ref);
+ c.winner=m.winner?ref(m.winner):null;
+ c.seen=Object.fromEntries(Object.entries(m.seen||{}).map(([p,v])=>[ref(p),v]));
+ c.playerNames=Object.fromEntries(m.players.map(p=>[ref(p),E.user(d,p)?.nick||'탈퇴 회원']));
+ if(c.game==='blocks'){
+  c.boards=Object.fromEntries(Object.entries(c.boards).map(([p,g])=>{
+   g.ownerId=ref(g.ownerId);delete g.rng;delete g.bag;
+   return [ref(p),g]
+  }))
+ }else if(c.omok)c.omok.ownerId=ref(c.omok.ownerId);
+ return c
+}
 export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0,users:[],rooms:[],boardPosts:[],queue:[],queueSlot:null,dailyUsage:{},weeklyPurchases:{},saves:{},gifts:{},giftLogs:[],priorityRequests:[],saturdayQuestion:id?d.saturdayQuestion:null,saturdayAnswers:{},coins:{},coinPrices:d.coinPrices,coinPriceDefaultsVersion:d.coinPriceDefaultsVersion,coinLogs:[],miniGameResults:[]};let pvp={queue:[],matches:[]},solo=null;
  base.boardPosts=boardProjection(d,id);base.swipe=E.swipeProjection(d,id);
  if(id==='master'){Object.assign(base,{users:d.users.map(publicUser),rooms:d.rooms.map(r=>safeRoom(r,id,true)),queue:d.queue,queueSlot:d.queueSlot,gifts:d.gifts,giftLogs:d.giftLogs.slice(0,200),priorityRequests:d.priorityRequests,saturdayAnswers:d.saturdayAnswers,coins:d.coins,coinLogs:d.coinLogs.slice(0,100)})}
- else if(id){let u=E.user(d,id);if(u){base.users.push(publicUser(u));const canPick=E.canUseDesignated(d,u);let related=new Set();for(const m of d.pvp.matches.filter(m=>m.players.includes(id)))for(const p of m.players)related.add(p);
- for(const other of d.users){if(other.id===id||other.status!=='approved'||!canPick&&!related.has(other.id))continue;base.users.push({id:other.id,nick:other.alias,alias:other.alias,status:'approved',busy:!!E.active(d,other.id),priorityPending:!!E.pendingPriority(d,other.id),...(canPick?{relationship:other.relationship,position:other.position,appeal:other.appeal}:{})})}
+ else if(id){let u=E.user(d,id);if(u){base.users.push(publicUser(u));const canPick=E.canUseDesignated(d,u);
+ for(const other of d.users){if(other.id===id||other.status!=='approved'||!canPick)continue;base.users.push({id:other.id,nick:other.alias,alias:other.alias,status:'approved',busy:!!E.active(d,other.id),priorityPending:!!E.pendingPriority(d,other.id),...(canPick?{relationship:other.relationship,position:other.position,appeal:other.appeal}:{})})}
  // Only the corresponding, approved, active chat participant receives the
  // peer's whitelisted bio. Keep it out of persisted rooms and saved archives.
  const t=Date.now();
@@ -70,7 +88,7 @@ export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0
  });
  base.queue=d.queue.includes(id)?[id]:[];base.queueSlot=base.queue.length?d.queueSlot:null;base.dailyUsage={[id]:E.dailyUsage(d,id)};base.weeklyPurchases={[id]:E.weeklyPurchases(d,id)};base.saves={[id]:(d.saves[id]||[]).map(r=>safeRoom(r,id))};base.gifts={[id]:d.gifts[id]||{}};base.giftLogs=d.giftLogs.filter(x=>x.userId===id).slice(0,100);base.priorityRequests=d.priorityRequests.filter(x=>x.userId===id);base.coins={[id]:E.coinBalance(d,id)};base.coinLogs=d.coinLogs.filter(x=>x.userId===id).slice(0,100);base.miniGameResults=d.miniGameResults.filter(x=>x.userId===id).slice(-50);
  let key=E.saturdayKey(d);if(key){let answers=d.saturdayAnswers[key]||{},own=answers[id];base.saturdayAnswers[key]={};if(own)base.saturdayAnswers[key][id]=own;if(canPick&&own)for(let x of base.users)if(answers[x.id]?.choice===own.choice)base.saturdayAnswers[key][x.id]={choice:own.choice}}
- pvp.queue=d.pvp.queue.filter(x=>x.id===id);pvp.matches=d.pvp.matches.filter(m=>m.players.includes(id)).slice(-10).map(m=>{let c=structuredClone(m);if(c.game==='blocks')for(let g of Object.values(c.boards)){delete g.rng;delete g.bag}return c});
+ pvp.queue=d.pvp.queue.filter(x=>x.id===id);pvp.matches=d.pvp.matches.filter(m=>m.players.includes(id)).slice(-10).map(m=>projectPvpMatch(d,m,id));
  if(d.solos[id]){solo=structuredClone(d.solos[id]);delete solo.g.rng;delete solo.g.bag;delete solo.g.mines;delete solo.g.solution;if(solo.game==='spider'){solo.g.stock=solo.g.stock.map(()=>({}));solo.g.columns=solo.g.columns.map(col=>col.map(c=>c.up?c:{up:false}));solo.g.undo=Array(solo.g.undo.length).fill(null)}}}}
  return {id:id||null,revision:d.revision,serverNow:Date.now(),state:base,pvp,solo}
 }

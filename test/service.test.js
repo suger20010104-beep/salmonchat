@@ -565,3 +565,35 @@ test('new game pass price migrates once without overwriting previously set price
  await command(d,'master','prices',{theme:111,extend:99,gamepass:null});
  assert.equal(E.coinPrice(normalizeState(d),'gamepass'),null);assert.equal(project(d,'master').state.coinPriceDefaultsVersion,2);
 });
+
+test('PvP exposes signup nicknames only in participant match scopes, not anonymous chat or opponent account IDs',async()=>{
+ const {d,a,b}=await setup();const spectator=await authCommand(d,'signup',{nick:'관전회원',password:'pass12345',relationship:'없음',position:'M',appeal:'안녕하세요'},env,'spectator-ip');
+ await command(d,'master','alias',{id:spectator.id,alias:'구름',approve:true});
+ const room=E.createRoom(d,a,b,'random',Date.now());
+ for(const game of ['blocks','omok']){
+  await command(d,a,'pvp-join',{game});
+  assert.equal(project(d,a).pvp.matches.filter(m=>m.status==='playing').length,0);
+  await command(d,b,'pvp-join',{game});
+  const raw=E.pvpActiveMatch(d.pvp,a);
+  for(const [me,other,name] of [[a,b,'회원B'],[b,a,'회원A']]){
+   const p=project(d,me),m=p.pvp.matches.find(x=>x.id===raw.id),rival=m.players.find(x=>x!==me);
+   assert.notEqual(rival,other);assert.equal(m.playerNames[rival],name);
+   assert.equal(m.playerNames[me],E.user(d,me).nick);
+   assert(!JSON.stringify(m).includes(other));
+   assert(!JSON.stringify(m).includes(E.user(d,other).alias));
+   assert(!p.state.users.some(x=>x.id===other));
+   assert.equal(p.state.rooms.find(x=>x.id===room.id).nicks[other],'');
+   if(game==='blocks'){assert.equal(m.boards[rival].ownerId,rival);assert.equal(m.boards[rival].rng,undefined);assert.equal(m.boards[rival].bag,undefined)}
+   else assert.equal(m.omok.ownerId,m.players[0]);
+  }
+  assert.equal(project(d,spectator.id).pvp.matches.length,0);
+  assert.equal(project(d,null).pvp.matches.length,0);
+  if(game==='blocks')await command(d,a,'pvp-block',{match:raw.id,action:'hold'});
+  else await command(d,a,'pvp-omok',{match:raw.id,row:7,col:7});
+  await command(d,b,'pvp-leave');maintain(d,a);
+  const view=project(d,b).pvp.matches.find(x=>x.id===raw.id);
+  assert.equal(view.winner,view.players.find(p=>p!==b));assert.equal(view.playerNames[view.winner],'회원A');
+  assert.equal(raw.winner,a);assert(raw.players.includes(b));
+ }
+ assert.equal(E.coinBalance(d,a),60);
+});

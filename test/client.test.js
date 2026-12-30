@@ -592,3 +592,22 @@ test('swipe display uses 09:00 matching and 21:00 chat end everywhere, never ord
  d.swipe={...sw,joined:false,phase:'scheduled'};d.clockOffset=start-H-Date.now();verifyEventMarkup(swipeHomePanel(d));verifyEventMarkup(swipePage(d));
  `);
 });
+
+test('block and omok PvP screens show both signup nicknames and escape markup',async()=>{
+ for(const game of ['blocks','omok']){
+  const d=freshState(),a=client(d),b=client(d);
+  await new Promise(r=>setTimeout(r,5));
+  await a("liveRequest('signup',{nick:'🐟연어A',password:'goodpass123',relationship:'없음',position:'M',appeal:'안녕'},true)");
+  await b("liveRequest('signup',{nick:'<B>연어',password:'goodpass123',relationship:'없음',position:'M',appeal:'안녕'},true)");
+  const aid=a('getSession()'),bid=b('getSession()');
+  await command(d,'master','alias',{id:aid,alias:'익명백합',approve:true});await command(d,'master','alias',{id:bid,alias:'익명장미',approve:true});
+  await a("liveFetch(null,{},true)");await b("liveFetch(null,{},true)");
+  a(`openPvpLobby('${game}');assert(app.innerHTML.includes('서로의 가입 닉네임이 표시됩니다'))`);b(`openPvpLobby('${game}')`);
+  await a(`liveRequest('pvp-join',{game:'${game}'},true)`);await b(`liveRequest('pvp-join',{game:'${game}'},true)`);
+  await a("liveFetch(null,{},true)");
+  a(`assert.equal(page,'pvpgame');assert(app.innerHTML.includes('🐟연어A (나)'));assert(app.innerHTML.includes('&lt;B&gt;연어'));assert(!app.innerHTML.includes('익명장미'));assert(!app.innerHTML.includes('<B>연어'))`);
+  b(`assert(app.innerHTML.includes('&lt;B&gt;연어 (나)'));assert(app.innerHTML.includes('🐟연어A'));assert(!app.innerHTML.includes('익명백합'))`);
+  await b("liveRequest('pvp-leave',{},true)");await a("liveFetch(null,{},true)");
+  a("assert(app.innerHTML.includes('승리!'));assert(app.innerHTML.includes('&lt;B&gt;연어'))");
+ }
+});

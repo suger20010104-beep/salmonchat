@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as E from '../src/engine.js';
-import {freshState,normalizeState,command,project,maintain} from '../src/service.js';
+import {freshState,normalizeState,authCommand,command,project,maintain} from '../src/service.js';
 import {encodeState,decodeState} from '../src/storage.js';
 const kst=s=>Date.parse(s+'+09:00');
 const anchor=kst('2027-01-07T21:00:00'),end=anchor+12*E.H,period=14*24*E.H;
@@ -38,14 +38,14 @@ test('master configures a single future KST date of any weekday; no automatic re
   assert.equal(d.swipeRound.start,anchor);
  }finally{Date.now=old}
 });
-test('only approved snapshot cards; projections redact all names/IDs and other voters; vote once and auto queue',async()=>{
+test('only approved cards; projections redact all names/IDs and other voters; vote once and auto queue',async()=>{
  let d=fixture(['a','b','c']);member(d,'pending','M','pending');member(d,'bot');d.users.at(-1).demoBot=true;
  const old=Date.now;try{
   d.swipeStart=anchor;Date.now=()=>anchor-1;
   await assert.rejects(command(d,'a','swipe-vote',{start:anchor,token:'fake',liked:true}));
   Date.now=()=>anchor;maintain(d);
   assert.equal(d.swipeRound.cards.length,3);
-  member(d,'new');
+  member(d,'new','M','pending');
   const sw=project(d,'a').state.swipe;
   assert.equal(sw.total,2);assert.equal(sw.remaining,2);
   assert.deepEqual(Object.keys(sw.card).sort(),['appeal','position','relationship','token']);
@@ -238,5 +238,70 @@ test('unfinished legacy round keeps participants and votes when moved to 09:00; 
   Date.now=()=>end;maintain(d);assert.equal(d.rooms.length,1);
   const legacy=fixture(['a','b']);legacy.swipeStart=anchor;legacy.swipeRound={start:anchor,end:anchor+3*E.H,settledAt:anchor+3*E.H,paired:[],winner:null,gift:null,likes:0,participants:0};
   Date.now=()=>anchor+4*E.H;assert.equal(E.swipeSchedule(legacy).phase,'ended');maintain(legacy);assert.equal(legacy.swipeRound.end,anchor+3*E.H);
+ }finally{Date.now=old}
+});
+
+test('mid-event approvals append cards without moving votes; notices are versioned, private, and persist across devices',async()=>{
+ const old=Date.now;try{
+  let d=fixture(['a','b']);d.swipeStart=anchor;Date.now=()=>anchor;maintain(d);
+  await vote(d,'a','b');await vote(d,'b','a');
+  const preserved=d.swipeRound.cards.map(c=>({...c})),aVotes=d.swipeRound.votes.a,bVotes=d.swipeRound.votes.b;
+  delete d.swipeRound.noticeSeen; // Migrate an already-participated legacy round.
+  Date.now=()=>anchor+4*E.H;member(d,'c','M','pending');member(d,'bot');d.users.at(-1).demoBot=true;
+  maintain(d);assert.equal(project(d,'a').state.swipe.newCardCount,0);
+  await command(d,'master','alias',{id:'c',alias:'연어C',approve:true});assert(d.swipeRound.cards.some(c=>c.id==='c'));maintain(d);
+  const sw=project(d,'a').state.swipe;assert.equal(sw.total,2);assert.equal(sw.remaining,1);assert.equal(sw.newCardCount,1);
+  assert.equal(sw.card.appeal,'bio-c');assert.equal(sw.hasVoted,true);assert.equal(sw.joined,true);
+  assert.deepEqual(d.swipeRound.cards.slice(0,2),preserved);assert.equal(d.swipeRound.votes.a,aVotes);assert.equal(d.swipeRound.votes.b,bVotes);
+  assert(!JSON.stringify(sw).includes('private-c'));assert(!JSON.stringify(sw).includes('alias-'));assert(!JSON.stringify(sw).includes('연어C'));
+  assert.equal(project(d,'c').state.swipe.newCardCount,0);assert.equal(project(d,'c').state.swipe.canVote,true);
+  const version=sw.noticeVersion;
+  member(d,'e');maintain(d);assert.equal(project(d,'a').state.swipe.newCardCount,2);
+  await assert.rejects(command(d,'a','swipe-notice-ack',{start:anchor,version:999}));
+  await assert.rejects(command(d,'a','swipe-notice-ack',{start:anchor-24*E.H,version}));
+  await assert.rejects(command(d,'e','swipe-notice-ack',{start:anchor,version}));
+  await command(d,'a','swipe-notice-ack',{start:anchor,version});
+  assert.equal(project(d,'a').state.swipe.newCardCount,1);assert.equal(project(d,'a').state.swipe.remaining,2);
+  await command(d,'a','swipe-notice-ack',{start:anchor,version:4});
+  d=normalizeState(decodeState(encodeState(d)));maintain(d);
+  assert.equal(project(d,'a').state.swipe.newCardCount,0);assert.equal(project(d,'a').state.swipe.remaining,2);
+  assert.equal(project(d,'b').state.swipe.newCardCount,2);assert.equal(d.swipeRound.cards.length,4);
+  await vote(d,'a','c',true);await vote(d,'c','a',true);await vote(d,'b','e',true);await vote(d,'e','b',true);
+  assert.equal(d.swipeRound.votes.a.slice(0,2),aVotes);assert.equal(d.swipeRound.votes.b.slice(0,2),bVotes);
+  await assert.rejects(vote(d,'a','c',false));
+  Date.now=()=>end;maintain(d);assert.equal(d.rooms.length,2);assert(d.rooms.some(r=>r.pair.includes('c')));assert(d.rooms.some(r=>r.pair.includes('e')));
+  member(d,'late');maintain(d);assert.equal(project(d,'late').state.swipe.phase,'ended');assert.equal(d.rooms.length,2);assert.equal(d.giftLogs.length,1);
+ }finally{Date.now=old}
+});
+
+
+test('actual mid-event signup is admitted on approval; old snapshot cannot hide the existing deck from the newcomer',async()=>{
+ const old=Date.now;try{
+  const d=fixture(['a','b']),env={MASTER_NICK:'master'};
+  d.swipeStart=anchor;Date.now=()=>anchor;maintain(d);
+  await vote(d,'a','b',true);await vote(d,'b','a',false);
+  Date.now=()=>anchor+7*E.H;
+  const {id}=await authCommand(d,'signup',{nick:'🐟신규',password:'1234',position:'m',relationship:'없음',appeal:'신규 소개'},env,'new-signup');
+  assert.equal(project(d,id).state.swipe,null);assert(!d.swipeRound.cards.some(c=>c.id===id));
+  await assert.rejects(command(d,id,'swipe-vote',{start:anchor,token:d.swipeRound.cards[0].token,liked:true}),/승인/);
+  // Master approves in the same command, before a later maintain/poll runs.
+  await command(d,'master','alias',{id,alias:'새 연어',approve:true});
+  assert(d.swipeRound.cards.some(c=>c.id===id));
+  let sw=project(d,id).state.swipe;
+  assert.equal(sw.total,2);assert.equal(sw.remaining,2);assert.equal(sw.canVote,true);assert.equal(sw.hasVoted,false);assert.equal(sw.newCardCount,0);
+  // Simulate a prior deployment's stale snapshot, without the newcomer yet.
+  d.swipeRound.cards=d.swipeRound.cards.filter(c=>c.id!==id);
+  sw=project(d,id).state.swipe;
+  assert(sw.card);assert.equal(sw.total,2);assert.equal(sw.canVote,true);
+  assert(!JSON.stringify(sw.card).includes('private-'));assert(!JSON.stringify(sw.card).includes('alias-'));assert(!JSON.stringify(sw.card).includes('신규 소개'));
+  await command(d,id,'swipe-vote',{start:anchor,token:sw.card.token,liked:sw.card.appeal==='bio-a'});
+  assert(d.swipeRound.cards.some(c=>c.id===id));assert(d.swipeRound.joined.includes(id));
+  sw=project(d,id).state.swipe;assert.equal(sw.remaining,1);
+  await command(d,id,'swipe-vote',{start:anchor,token:sw.card.token,liked:sw.card.appeal==='bio-a'});
+  assert.equal(project(d,id).state.swipe.remaining,0);
+  await vote(d,'a',id,true);
+  Date.now=()=>end;maintain(d);
+  assert(d.rooms.some(r=>r.kind==='swipe'&&r.pair.includes('a')&&r.pair.includes(id)));
+  assert.equal(d.swipeRound.participants,3);
  }finally{Date.now=old}
 });

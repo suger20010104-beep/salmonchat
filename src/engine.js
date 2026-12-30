@@ -137,7 +137,7 @@ function nextSwipeBoundary(d,t=Date.now()){
 function swipeJoined(d,id,r){return (r.joined||[]).includes(id)}
 function swipeReserved(d,id,slot,t){const r=d.swipeRound;return !!(r&&r.settledAt===null&&t>=r.start&&t<r.start+SWIPE_LENGTH&&slot===swipeSlot(r)&&swipeJoined(d,id,r))}
 const swipeEligible=u=>u?.status==='approved'&&!u.demoBot&&!!normalizePosition(u.position);
-function canSwipe(d,id,r,t){return !!(r&&r.settledAt===null&&t>=r.start&&t<r.end&&swipeEligible(user(d,id))&&r.cards.some(c=>c.id===id)&&!pendingPriority(d,id)&&saturdayEligible(d,id,t))}
+function canSwipe(d,id,r,t){return !!(r&&r.settledAt===null&&t>=r.start&&t<r.end&&swipeEligible(user(d,id))&&!pendingPriority(d,id)&&saturdayEligible(d,id,t))}
 function swipeEnroll(d,id,r,t){
  if(!canSwipe(d,id,r,t))return false;
  r.joined??=[];if(!r.joined.includes(id))r.joined.push(id);
@@ -163,25 +163,49 @@ function upgradeSwipeRound(d){
 function ensureSwipeRound(d,t){
  let changed=upgradeSwipeRound(d);
  const s=swipeSchedule(d,t);
- if(s.phase!=='open'||d.swipeRound?.start===s.start)return changed;
+ if(s.phase!=='open')return changed;
+ const r=d.swipeRound;
+ if(r?.start===s.start){
+  if(r.settledAt!==null)return changed;
+  // Votes are indexed by card position: append only, never reorder.
+  if(!r.noticeSeen){r.noticeSeen={};changed=true}
+  for(const id of Object.keys(r.votes)){
+   if(!Object.hasOwn(r.noticeSeen,id)){r.noticeSeen[id]=r.cards.length;changed=true}
+  }
+  const ids=new Set(r.cards.map(c=>c.id));
+  for(const u of d.users)if(swipeEligible(u)&&!ids.has(u.id)){
+   r.cards.push({id:u.id,token:uid()});ids.add(u.id);changed=true
+  }
+  return changed
+ }
  let cards=d.users.filter(swipeEligible).map(u=>({id:u.id,token:uid()}));
  for(let i=cards.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[cards[i],cards[j]]=[cards[j],cards[i]]}
- d.swipeRound={start:s.start,end:s.end,cards,votes:{},joined:[],settledAt:null};
+ d.swipeRound={start:s.start,end:s.end,cards,votes:{},noticeSeen:{},joined:[],settledAt:null};
  return true
 }
 function swipeChoices(d,id,round=d.swipeRound){
- if(!round||round.settledAt!==null||!round.cards.some(c=>c.id===id))return [];
+ if(!round||round.settledAt!==null||!swipeEligible(user(d,id)))return [];
  const v=round.votes[id]||'';
  return round.cards.flatMap((c,i)=>c.id!==id&&swipeEligible(user(d,c.id))?[{...c,index:i,vote:v[i]||'-'}]:[])
 }
 function swipeVote(d,id,token,start,liked,t=Date.now()){
+ ensureSwipeRound(d,t);
  const s=swipeSchedule(d,t),r=d.swipeRound;
- if(s.phase!=='open'||!r||r.start!==start||r.start!==s.start||typeof liked!=='boolean'||!canSwipe(d,id,r,t))return false;
+ if(s.phase!=='open'||!r||r.start!==start||r.start!==s.start||typeof liked!=='boolean'||!canSwipe(d,id,r,t)||!r.cards.some(c=>c.id===id))return false;
  const c=swipeChoices(d,id,r).find(x=>x.token===token&&x.vote==='-');
  if(!c)return false;
+ r.noticeSeen??={};
+ if(!Object.hasOwn(r.noticeSeen,id))r.noticeSeen[id]=r.cards.length;
  const previous=(r.votes[id]||'').padEnd(r.cards.length,'-');
  r.votes[id]=previous.slice(0,c.index)+(liked?'R':'L')+previous.slice(c.index+1);
  return swipeEnroll(d,id,r,t)
+}
+function swipeNoticeAck(d,id,start,version,t=Date.now()){
+ const s=swipeSchedule(d,t),r=d.swipeRound;
+ if(s.phase!=='open'||!r||r.start!==start||r.start!==s.start||r.settledAt!==null||!swipeEligible(user(d,id))||!Object.hasOwn(r.votes,id)||!Number.isSafeInteger(version)||version<0||version>r.cards.length)return false;
+ r.noticeSeen??={};
+ r.noticeSeen[id]=Math.max(r.noticeSeen[id]??r.cards.length,version);
+ return true
 }
 function settleSwipeRound(d,t){
  const changed=upgradeSwipeRound(d),r=d.swipeRound;
@@ -230,7 +254,10 @@ function swipeProjection(d,id,t=Date.now()){
  if(admin)return {...base,anchor:d.swipeStart??null,participants:r?.settledAt===null?Object.keys(r.votes).length:0};
  if(s.phase!=='open'||r?.start!==s.start||r.settledAt!==null)return base;
  const choices=swipeChoices(d,id,r),left=choices.filter(c=>c.vote==='-'),next=left[0],candidate=next&&user(d,next.id);
- return {...base,canVote:canSwipe(d,id,r,t),joined:swipeJoined(d,id,r),hasVoted:Object.hasOwn(r.votes,id),eventOnly:true,total:choices.length,remaining:left.length,card:candidate?{token:next.token,relationship:candidate.relationship,position:normalizePosition(candidate.position),appeal:candidate.appeal}:null};
+ const hasVoted=Object.hasOwn(r.votes,id),seen=r.noticeSeen?.[id]??r.cards.length;
+ const newCardCount=hasVoted?left.filter(c=>c.index>=seen).length:0;
+ const canVote=canSwipe(d,id,r,t),blockedBy=canVote?null:pendingPriority(d,id)?'priority':!saturdayEligible(d,id,t)?'saturday':null;
+ return {...base,canVote,blockedBy,joined:swipeJoined(d,id,r),hasVoted,eventOnly:true,total:choices.length,remaining:left.length,newCardCount,noticeVersion:r.cards.length,card:candidate?{token:next.token,relationship:candidate.relationship,position:normalizePosition(candidate.position),appeal:candidate.appeal}:null};
 }
 function processMatching(d,t=Date.now()){
  let w=matchWindow(t),changed=settleSwipeRound(d,t);
@@ -563,7 +590,7 @@ function initial(){return {version:1,clockOffset:0,dayMode:'real',users:[],rooms
 function settleMiniGameReward(d,userId,gameId,roundId,result){let u=user(d,userId),g=MINI_GAMES.find(x=>x.id===gameId);if(!u||u.demoBot||u.status!=='approved'||!g||typeof roundId!=='string'||!roundId.trim()||roundId.length>128)return {ok:false,reason:'invalid'};let coins=calculateGameReward(gameId,result);if(coins===null)return {ok:false,reason:'invalid_result'};if(d.miniGameResults.some(x=>x.userId===userId&&x.gameId===gameId&&x.roundId===roundId))return {ok:false,reason:'already_paid'};let bonusCoins=tileBonusReward(g.reward,result),value=g.reward.metric==='win'?result.won:result[g.reward.metric],detail=g.name+(g.reward.difficultyRewards?' · '+g.reward.difficultyRewards.find(x=>x[0]===result.difficulty)[1]:'')+' · '+(g.reward.metric==='win'?(value?'승리':'미승리'):coinFmt(value)+g.reward.unit)+(bonusCoins?' · 2048 타일 달성 +'+bonusCoins+'코인':'');if(coins&&!coinChange(d,userId,coins,'미니게임 보상',detail))return {ok:false,reason:'wallet_error'};d.miniGameResults.push({id:uid(),userId,gameId,roundId,metric:g.reward.metric,value,coins,...(g.reward.difficultyRewards?{difficulty:result.difficulty}:{}),...(g.reward.tileBonus?{highest:result.highest??0,bonusCoins}:{}),finishedAt:now(d)});return {ok:true,coins,balance:coinBalance(d,userId),...(g.reward.tileBonus?{bonusCoins}: {})}}
 function pvpSettle(d,m){if(m.status!=='finished'||m.settled)return false;let changed=false;for(let id of m.players){if(!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id))continue;let won=m.winner===id,coins=won?PVP_REWARD:0;if(coins&&!coinChange(d,id,coins,'미니게임 보상',MINI_GAMES.find(x=>x.id===m.game).name+' · 유저 대결 승리'))continue;d.miniGameResults.push({id:uid(),userId:id,gameId:m.game,roundId:m.id,mode:'pvp',metric:'win',value:won,coins,finishedAt:now(d)});changed=true}m.settled=m.players.every(id=>!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id));return changed||m.settled}
 
-export {swipeSchedule,swipeDateStart,nextSwipeBoundary,swipeProjection,swipeVote,swipeEnrollment,ensureSwipeRound,settleSwipeRound,POSITIONS,normalizePosition,priorityPosition,compatiblePositions,positionPairs,H,uid,now,dayIdx,open,matchWindow,nextMatchBoundary,canQueue,roomMatchSlot,activeInSlot,processMatching,enqueueMatch,DAILY_GAME_LIMIT,GAMEPASS_EXTRA,ATTENDANCE_REWARD,kstDate,dailyUsage,dailyLimit,consumeDaily,useGamePass,claimAttendance,user,active,activeRooms,opposite,GIFT_TYPES,DEFAULT_COIN_PRICES,DEFAULT_THEME,THEME_ROLES,PERSONAL_FONTS,DIFFICULTY_REWARDS,MINI_GAMES,BLOCK_COLS,BLOCK_ROWS,BLOCK_SHAPE_VERSION,NUMBER_SIZE,SPIDER_COLUMNS,OMOK_SIZE,PVP_TARGET,PVP_REWARD,PVP_TIMEOUT,initial,settleMiniGameReward,pvpSettle,endRoom,clean,createRoom,peerName,hasIdentityAccess,identityRequest,pendingExtension,canRequestIdentity,canRequestExtension,refundChatTicket,refundPendingChatTickets,requestIdentity,acceptReveal,declineIdentity,extendRoom,declineExtension,addNote,countGift,totalGifts,pendingPriority,giftChange,grantGift,selectionStatus,canUseDesignated,approvedOthers,validPriority,isSaturday,nextSaturdayDate,saturdayKey,saturdayAnswers,satAnswer,saturdayEligible,sameSaturdayAnswer,getPersonalTheme,luminance,contrastRatio,themeError,gameMaxReward,calculateGameReward,coinBalance,coinChange,coinPrice,WEEKLY_ITEM_LIMIT,kstWeekStart,weeklyPurchases,emptyBlockRow,newBlockState,blockRandom,blockBag,blockBounds,blockFits,placeBlockKind,spawnBlock,holdBlock,shiftBlock,rotateBlock,blockDropDistance,clearBlockRows,lockBlock,blockGravity,newNumberState,mergeNumberLine,numberCoordinates,numberCanMove,numberSpawn,applyNumberMove,newSpiderState,spiderDeck,spiderInitialize,spiderRun,spiderCanMove,spiderReveal,spiderCollect,spiderWon,spiderSnapshot,spiderRemember,spiderAfterAction,applySpiderMove,applySpiderDeal,applySpiderUndo,findSpiderHint,newOmokState,omokIn,omokLineWin,omokCandidates,omokPotential,omokRank,omokWithStone,omokChooseAI,applyOmokStone,pvpEligible,pvpActiveMatch,pvpOther,pvpFinish,newPvpMatch,pvpPruneQueue,pvpJoinState,pvpLeaveState,pvpDecideBlocks,pvpAdvanceBlocks,pvpApplyBlock,pvpApplyOmok,pvpTouch};
+export {swipeSchedule,swipeDateStart,nextSwipeBoundary,swipeProjection,swipeVote,swipeEnrollment,swipeNoticeAck,ensureSwipeRound,settleSwipeRound,POSITIONS,normalizePosition,priorityPosition,compatiblePositions,positionPairs,H,uid,now,dayIdx,open,matchWindow,nextMatchBoundary,canQueue,roomMatchSlot,activeInSlot,processMatching,enqueueMatch,DAILY_GAME_LIMIT,GAMEPASS_EXTRA,ATTENDANCE_REWARD,kstDate,dailyUsage,dailyLimit,consumeDaily,useGamePass,claimAttendance,user,active,activeRooms,opposite,GIFT_TYPES,DEFAULT_COIN_PRICES,DEFAULT_THEME,THEME_ROLES,PERSONAL_FONTS,DIFFICULTY_REWARDS,MINI_GAMES,BLOCK_COLS,BLOCK_ROWS,BLOCK_SHAPE_VERSION,NUMBER_SIZE,SPIDER_COLUMNS,OMOK_SIZE,PVP_TARGET,PVP_REWARD,PVP_TIMEOUT,initial,settleMiniGameReward,pvpSettle,endRoom,clean,createRoom,peerName,hasIdentityAccess,identityRequest,pendingExtension,canRequestIdentity,canRequestExtension,refundChatTicket,refundPendingChatTickets,requestIdentity,acceptReveal,declineIdentity,extendRoom,declineExtension,addNote,countGift,totalGifts,pendingPriority,giftChange,grantGift,selectionStatus,canUseDesignated,approvedOthers,validPriority,isSaturday,nextSaturdayDate,saturdayKey,saturdayAnswers,satAnswer,saturdayEligible,sameSaturdayAnswer,getPersonalTheme,luminance,contrastRatio,themeError,gameMaxReward,calculateGameReward,coinBalance,coinChange,coinPrice,WEEKLY_ITEM_LIMIT,kstWeekStart,weeklyPurchases,emptyBlockRow,newBlockState,blockRandom,blockBag,blockBounds,blockFits,placeBlockKind,spawnBlock,holdBlock,shiftBlock,rotateBlock,blockDropDistance,clearBlockRows,lockBlock,blockGravity,newNumberState,mergeNumberLine,numberCoordinates,numberCanMove,numberSpawn,applyNumberMove,newSpiderState,spiderDeck,spiderInitialize,spiderRun,spiderCanMove,spiderReveal,spiderCollect,spiderWon,spiderSnapshot,spiderRemember,spiderAfterAction,applySpiderMove,applySpiderDeal,applySpiderUndo,findSpiderHint,newOmokState,omokIn,omokLineWin,omokCandidates,omokPotential,omokRank,omokWithStone,omokChooseAI,applyOmokStone,pvpEligible,pvpActiveMatch,pvpOther,pvpFinish,newPvpMatch,pvpPruneQueue,pvpJoinState,pvpLeaveState,pvpDecideBlocks,pvpAdvanceBlocks,pvpApplyBlock,pvpApplyOmok,pvpTouch};
 
 // Original minefield and Sudoku puzzles. Only the server stores hidden answers.
 const MINE_LEVELS={1:[9,10],2:[12,24],4:[16,40]};

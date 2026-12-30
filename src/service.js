@@ -101,7 +101,7 @@ export async function command(d,id,cmd,v={}){
   d.boardPosts=d.boardPosts.filter(p=>p.id!==post.id);
   return {message:'코멘트를 삭제했어요.'};
  }
- if(cmd==='profile'){check(u,'회원만 수정할 수 있어요.');Object.assign(u,cleanBio(v));return {message:'자기소개서를 저장했어요.'}}
+ if(cmd==='profile'){check(u,'회원만 수정할 수 있어요.');Object.assign(u,cleanBio(v));E.ensureSwipeRound(d,Date.now());return {message:'자기소개서를 저장했어요.'}}
  if(cmd==='password'){let target=master?E.user(d,v.id):u;check(target,'회원을 찾을 수 없어요.');if(!master){let p=await hashPassword(typeof v.old==='string'?v.old.slice(0,80):'',target.passwordSalt);check(equal(p.passwordHash,target.passwordHash),'기존 비밀번호가 올바르지 않아요.')}Object.assign(target,await hashPassword(password(v.password)));if(master)revoke(d,target.id);return {message:'비밀번호를 변경했어요.'}}
  if(master){
   if(cmd==='swipe-schedule'){
@@ -110,7 +110,7 @@ export async function command(d,id,cmd,v={}){
    check(E.swipeSchedule(d,t).phase!=='open','진행 중인 이벤트는 변경할 수 없어요.',409);
    d.swipeStart=start;return {message:'스와이핑 이벤트 날짜를 등록했어요. 지정일 21시부터 다음 날 오전 9시까지 열립니다.'};
   }
-  if(cmd==='alias'){let t=E.user(d,v.id),alias=text(v.alias,30);check(t&&!d.users.some(x=>x.id!==t.id&&x.alias?.toLowerCase()===alias.toLowerCase()),'이미 사용 중인 익명 닉네임이거나 회원이 없어요.');t.alias=alias;if(v.approve===true)t.status='approved';for(const ar of E.activeRooms(d,t.id))ar.aliases[t.id]=alias;return {message:'회원 정보를 저장했어요.'}}
+  if(cmd==='alias'){let t=E.user(d,v.id),alias=text(v.alias,30);check(t&&!d.users.some(x=>x.id!==t.id&&x.alias?.toLowerCase()===alias.toLowerCase()),'이미 사용 중인 익명 닉네임이거나 회원이 없어요.');t.alias=alias;if(v.approve===true){t.status='approved';E.ensureSwipeRound(d,Date.now())}for(const ar of E.activeRooms(d,t.id))ar.aliases[t.id]=alias;return {message:'회원 정보를 저장했어요.'}}
   if(cmd==='delete'){let t=E.user(d,v.id);check(t,'회원을 찾을 수 없어요.');for(const ar of E.activeRooms(d,t.id))E.endRoom(d,ar,Date.now(),'회원 탈퇴');E.pvpLeaveState(d.pvp,t.id,'회원 탈퇴');revoke(d,t.id);d.users=d.users.filter(x=>x.id!==t.id);d.queue=d.queue.filter(x=>x!==t.id);delete d.saves[t.id];delete d.gifts[t.id];delete d.coins[t.id];delete d.solos[t.id];delete d.dailyUsage[t.id];for(const post of d.boardPosts||[])if(post.authorId===t.id)post.authorId=null;for(let a of Object.values(d.saturdayAnswers))delete a[t.id];for(let q of d.priorityRequests)if(q.userId===t.id&&q.status==='pending')q.status='cancelled';return {message:'탈퇴 처리했어요.'}}
   if(cmd==='grant'){let t=E.user(d,v.member);check(t&&Object.hasOwn(E.GIFT_TYPES,v.type)&&E.grantGift(d,t,v.type,integer(v.quantity,1,99)),'승인 회원과 수량을 확인하세요.');return {message:'아이템을 지급했어요.'}}
   if(cmd==='prices'){let p={};for(const k of Object.keys(E.GIFT_TYPES)){if(v[k]!==null&&v[k]!==''&&v[k]!==undefined)p[k]=integer(Number(v[k]),1,1000000)}d.coinPrices=p;return {message:'상점 가격을 저장했어요.'}}
@@ -125,6 +125,11 @@ export async function command(d,id,cmd,v={}){
   const t=Date.now();
   E.ensureSwipeRound(d,t);
   check(E.swipeVote(d,id,v.token,v.start,v.liked,t),'투표 시간이 지났거나 이미 선택한 카드 또는 매칭 신청 조건을 확인해 주세요.',409);
+  return {};
+ }
+ case 'swipe-notice-ack':{
+  const t=Date.now();E.ensureSwipeRound(d,t);
+  check(E.swipeNoticeAck(d,id,v.start,v.version,t),'이벤트 알림이 만료되었어요.',409);
   return {};
  }
  case 'swipe-enrollment':{

@@ -611,3 +611,82 @@ test('block and omok PvP screens show both signup nicknames and escape markup',a
   a("assert(app.innerHTML.includes('승리!'));assert(app.innerHTML.includes('&lt;B&gt;연어'))");
  }
 });
+
+test('swipe new-card popup follows approvals after completion; later preserves cards and confirm opens the deck',async()=>{
+ const d=freshState(),old=Date.now,start=Date.parse('2027-01-11T21:00:00+09:00');Date.now=()=>start;
+ try {
+  const a=client(d),b=client(d),c=client(d),e=client(d);await new Promise(r=>setTimeout(r,5));
+  for(const [ce,n] of [[a,'A'],[b,'B']]){
+   await ce(`liveRequest('signup',{nick:'카드${n}',password:'goodpass123',relationship:'없음',position:'M',appeal:'소개${n}'},true)`);
+   await command(d,'master','alias',{id:ce('getSession()'),alias:'익명'+n,approve:true});
+  }
+  d.swipeStart=start;maintain(d);await a("liveFetch(null,{},true)");
+  a("navTo('swipe');liveHandleClick('swipe-choice',{dataset:{liked:'true'}})");
+  await a("liveChain");await new Promise(r=>setTimeout(r,0));
+  a("assert.equal(read().swipe.remaining,0);navTo('home');assert(!modalOpen)");
+  await c("liveRequest('signup',{nick:'카드C',password:'goodpass123',relationship:'없음',position:'M',appeal:'새로 등록된 C'},true)");
+  await a("liveFetch(null,{},true)");a("assert(!modalOpen)");
+  await command(d,'master','alias',{id:c('getSession()'),alias:'익명C',approve:true});
+  await a("liveFetch(null,{},true)");
+  a("assert(modalOpen);assert(document.getElementById('modal-root').innerHTML.includes('다른 사람의 카드가 추가되었어요. 확인하시겠어요?'));assert(app.innerHTML.includes('남은 카드 확인하기'));liveHandleClick('swipe-notice-later',{dataset:{}})");
+  await a("liveChain");await new Promise(r=>setTimeout(r,0));await a("liveFetch(null,{},true)");
+  a("assert(!modalOpen);assert.equal(read().swipe.remaining,1);assert.equal(read().swipe.newCardCount,0);assert.equal(page,'home');navTo('swipe');assert(app.innerHTML.includes('새로 등록된 C'));assert(!app.innerHTML.includes('카드C'));assert(!app.innerHTML.includes('익명C'));liveHandleClick('swipe-choice',{dataset:{liked:'true'}})");
+  await a("liveChain");await new Promise(r=>setTimeout(r,0));
+  a("assert.equal(read().swipe.remaining,0);navTo('home')");
+  await e("liveRequest('signup',{nick:'카드E',password:'goodpass123',relationship:'없음',position:'M',appeal:'새로 등록된 E'},true)");
+  await command(d,'master','alias',{id:e('getSession()'),alias:'익명E',approve:true});
+  await a("liveFetch(null,{},true)");a("assert(modalOpen);liveHandleClick('swipe-notice-open',{dataset:{}})");
+  await a("liveChain");await new Promise(r=>setTimeout(r,0));
+  a("assert(!modalOpen);assert.equal(page,'swipe');assert(app.innerHTML.includes('새로 등록된 E'));assert.equal(read().swipe.remaining,1);assert.equal(read().swipe.newCardCount,0)");
+  await a("liveFetch(null,{},true)");a("assert(!modalOpen)");
+ }finally{Date.now=old}
+});
+
+
+test('mid-event signup gets the complete existing deck immediately after approval without logging in again',async()=>{
+ const d=freshState(),old=Date.now,start=Date.parse('2027-01-11T21:00:00+09:00');Date.now=()=>start-3600000;
+ try {
+  const a=client(d),b=client(d),newbie=client(d);await new Promise(r=>setTimeout(r,5));
+  for(const [ce,n] of [[a,'A'],[b,'B']]){
+   await ce(`liveRequest('signup',{nick:'기존${n}',password:'1234',relationship:'없음',position:'M',appeal:'기존 소개 ${n}'},true)`);
+   await command(d,'master','alias',{id:ce('getSession()'),alias:'별명'+n,approve:true});
+  }
+  d.swipeStart=start;Date.now=()=>start;maintain(d);
+  await a("liveFetch(null,{},true)");a("navTo('swipe');liveHandleClick('swipe-choice',{dataset:{liked:'true'}})");await a("liveChain");await new Promise(r=>setTimeout(r,0));
+  Date.now=()=>start+5*3600000;
+  await newbie("liveRequest('signup',{nick:'새 가입자',password:'1234',relationship:'없음',position:'m',appeal:'신규 소개'},true)");
+  const nid=newbie('getSession()');
+  newbie("assert(app.innerHTML.includes('승인 대기'));assert.equal(read().swipe,null)");
+  await command(d,'master','alias',{id:nid,alias:'새 별명',approve:true});
+  await newbie("liveFetch(null,{},false)");
+  newbie("assert.equal(getSession(),"+JSON.stringify(nid)+");assert.equal(page,'home');assert(app.innerHTML.includes('스와이핑 참여하기'));assert(app.innerHTML.includes('확인할 카드 2장'));liveHandleClick('swipe-open-page',{dataset:{}})");
+  await new Promise(r=>setTimeout(r,0));
+  newbie("assert.equal(page,'swipe');assert.equal(read().swipe.remaining,2);assert(app.innerHTML.includes('프로필 1 / 2'));assert(app.innerHTML.includes('기존 소개'));assert(!app.innerHTML.includes('별명A'));liveHandleClick('swipe-choice',{dataset:{liked:'true'}})");
+  await newbie("liveChain");await new Promise(r=>setTimeout(r,0));
+  newbie("assert.equal(read().swipe.remaining,1);assert(app.innerHTML.includes('프로필 2 / 2'));liveHandleClick('swipe-choice',{dataset:{liked:'false'}})");
+  await newbie("liveChain");await new Promise(r=>setTimeout(r,0));
+  newbie("assert.equal(read().swipe.remaining,0);assert(read().swipe.joined);assert(app.innerHTML.includes('신청 완료'))");
+  await a("liveFetch(null,{},true)");a("assert(modalOpen);assert.equal(read().swipe.remaining,1)");
+ }finally{Date.now=old}
+});
+
+test('Saturday newcomer sees an anonymous profile before answering then swipes after answering with the existing match constraint',async()=>{
+ const d=freshState(),old=Date.now,start=Date.parse('2027-01-08T21:00:00+09:00');Date.now=()=>start-3600000;
+ try{
+  const a=client(d),b=client(d);await new Promise(r=>setTimeout(r,5));
+  await a("liveRequest('signup',{nick:'기존 회원',password:'1234',relationship:'없음',position:'M',appeal:'기존 프로필'},true)");
+  await command(d,'master','alias',{id:a('getSession()'),alias:'기존 별명',approve:true});
+  d.swipeStart=start;await command(d,'master','question',{text:'오늘 질문',options:['A','B','C']});
+  Date.now=()=>start+2*3600000;maintain(d);
+  await b("liveRequest('signup',{nick:'새 회원',password:'1234',relationship:'없음',position:'M',appeal:'신규 프로필'},true)");
+  await command(d,'master','alias',{id:b('getSession()'),alias:'새 별명',approve:true});
+  await b("liveFetch(null,{},false)");
+  b("assert(modalOpen);closeModal();liveHandleClick('swipe-open-page',{dataset:{}})");
+  await new Promise(r=>setTimeout(r,0));
+  b(`assert.equal(page,'swipe');assert.equal(read().swipe.canVote,false);assert(app.innerHTML.includes('기존 프로필'));assert(app.innerHTML.includes('토요일 질문 답변하기'));assert(app.innerHTML.includes('data-liked="true" disabled'));assert(!app.innerHTML.includes('기존 별명'));questionPrompt(read(),currentUser(read()),true)`);
+  const question=d.saturdayQuestion.id,date='2027-01-09';
+  await b(`handlers.submit[0]({preventDefault(){},target:{id:'saturday-answer-form',dataset:{question:${JSON.stringify(question)},date:${JSON.stringify(date)}},values:{choice:'0'},querySelector(){return null}}})`);
+  b(`assert.equal(page,'swipe');assert.equal(read().swipe.canVote,true);assert(app.innerHTML.includes('기존 프로필'));assert(!app.innerHTML.includes('data-liked="true" disabled'));liveHandleClick('swipe-choice',{dataset:{liked:'true'}})`);
+  await b("liveChain");await new Promise(r=>setTimeout(r,0));assert(d.swipeRound.joined.includes(b('getSession()')));
+ }finally{Date.now=old}
+});

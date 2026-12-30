@@ -112,60 +112,61 @@ function positionPairs(d,ids,random=Math.random){
 
 function roomMatchSlot(r){if(Number.isFinite(r.matchSlot))return r.matchSlot;const w=matchWindow(r.started);return r.kind==='priority'&&w.phase==='pre'?w.slot:Math.floor((r.started+9*H)/DAY)*DAY-9*H}
 function activeInSlot(d,id,slot){return activeRooms(d,id).find(r=>roomMatchSlot(r)===slot)}
-function canQueue(d,id,w=matchWindow(),t=Date.now()){let u=user(d,id);return !!(w.phase!=='closed'&&u?.status==='approved'&&!u.demoBot&&normalizePosition(u.position)&&!pendingPriority(d,id)&&saturdayEligible(d,id,t)&&!activeInSlot(d,id,w.slot))}
-// One-off event at 21:00 KST on any master-selected calendar date.
-const SWIPE_LENGTH=3*H;
+function canQueue(d,id,w=matchWindow(),t=Date.now()){let u=user(d,id);return !!(w.phase!=='closed'&&u?.status==='approved'&&!u.demoBot&&normalizePosition(u.position)&&!pendingPriority(d,id)&&saturdayEligible(d,id,t)&&!activeInSlot(d,id,w.slot)&&!swipeReserved(d,id,w.slot,t))}
+// One-off event: 21:00 to next day 09:00 KST, then a fixed 12-hour chat.
+const SWIPE_LENGTH=12*H,SWIPE_CHAT_LENGTH=12*H;
 function swipeSchedule(d,t=Date.now()){
  const selected=d.swipeStart;
- if(!Number.isFinite(selected))return {phase:'unconfigured',start:null,end:null,nextStart:null};
- // Preserve a round that actually opened under the old recurring schedule,
- // but never calculate or open a new recurrence from that old anchor.
+ if(!Number.isFinite(selected))return {phase:'unconfigured',start:null,end:null,nextStart:null,chatEnd:null};
  const start=Number.isFinite(d.swipeRound?.start)?Math.max(selected,d.swipeRound.start):selected;
- const end=start+SWIPE_LENGTH,phase=t<start?'scheduled':t<end?'open':'ended';
- return {phase,start,end,nextStart:phase==='ended'?null:start};
+ const old=d.swipeRound?.start===start&&d.swipeRound.settledAt!=null;
+ const end=old?d.swipeRound.end:start+SWIPE_LENGTH,phase=t<start?'scheduled':t<end?'open':'ended';
+ return {phase,start,end,chatEnd:old&&d.swipeRound.end!==start+SWIPE_LENGTH?null:end+SWIPE_CHAT_LENGTH,nextStart:phase==='ended'?null:start};
 }
 function swipeDateStart(date){
  if(typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(date))return null;
  const t=Date.parse(date+'T21:00:00+09:00');
  return Number.isFinite(t)&&kstDate(t)===date?t:null
 }
-// Off-calendar events use an isolated queue and only one midnight batch.
-function swipeSpecial(round){return !!round&&matchWindow(round.start).phase!=='pre'}
-function swipeWindow(round,t){
- if(!round||!swipeSpecial(round))return matchWindow(t);
- const end=round.end+9*H;
- return {phase:t>=round.start&&t<round.end?'pre':t>=round.end&&t<end?'live':'closed',slot:round.end,end}
-}
+const swipeSlot=r=>r.start+3*H;
 function nextSwipeBoundary(d,t=Date.now()){
  const s=swipeSchedule(d,t),r=d.swipeRound;
- if(r?.settledAt===null&&r.end<=t)return t;
+ if(r?.settledAt===null&&r.start+SWIPE_LENGTH<=t)return t;
  return s.phase==='scheduled'?s.start:s.phase==='open'?s.end:Infinity
 }
-function swipeJoined(d,id,r){
- return swipeSpecial(r)?(r.joined||[]).includes(id):d.queueSlot===r.end&&d.queue.includes(id)
-}
+function swipeJoined(d,id,r){return (r.joined||[]).includes(id)}
+function swipeReserved(d,id,slot,t){const r=d.swipeRound;return !!(r&&r.settledAt===null&&t>=r.start&&t<r.start+SWIPE_LENGTH&&slot===swipeSlot(r)&&swipeJoined(d,id,r))}
+const swipeEligible=u=>u?.status==='approved'&&!u.demoBot&&!!normalizePosition(u.position);
+function canSwipe(d,id,r,t){return !!(r&&r.settledAt===null&&t>=r.start&&t<r.end&&swipeEligible(user(d,id))&&r.cards.some(c=>c.id===id)&&!pendingPriority(d,id)&&saturdayEligible(d,id,t))}
 function swipeEnroll(d,id,r,t){
- const w=swipeWindow(r,t);
- if(w.phase!=='pre'||w.slot!==r.end||!canQueue(d,id,w,t))return false;
- if(!swipeSpecial(r))return enqueueMatch(d,id,t);
- r.joined??=[];if(!r.joined.includes(id))r.joined.push(id);return true
+ if(!canSwipe(d,id,r,t))return false;
+ r.joined??=[];if(!r.joined.includes(id))r.joined.push(id);
+ // A voter waits for the event, not the ordinary midnight batch.
+ if(d.queueSlot===swipeSlot(r))d.queue=d.queue.filter(x=>x!==id);
+ return true
 }
 function swipeEnrollment(d,id,start,joined,t=Date.now()){
  const s=swipeSchedule(d,t),r=d.swipeRound;
  if(typeof joined!=='boolean'||s.phase!=='open'||!r||r.start!==start||r.start!==s.start||r.settledAt!==null||!swipeEligible(user(d,id)))return false;
  if(joined)return Object.hasOwn(r.votes,id)&&swipeEnroll(d,id,r,t);
- if(swipeSpecial(r))r.joined=(r.joined||[]).filter(x=>x!==id);
- else if(d.queueSlot===r.end)d.queue=d.queue.filter(x=>x!==id);
- return true
+ r.joined=(r.joined||[]).filter(x=>x!==id);return true
 }
-const swipeEligible=u=>u?.status==='approved'&&!u.demoBot&&!!normalizePosition(u.position);
+function upgradeSwipeRound(d){
+ const r=d.swipeRound;
+ if(!r||r.settledAt!==null||r.end===r.start+SWIPE_LENGTH)return false;
+ // Existing unsettled 3-hour event: keep votes and withdrawals; move the
+ // old shared ordinary queue participants into the independent event queue.
+ if(!Array.isArray(r.joined))r.joined=d.queueSlot===r.end?d.queue.filter(id=>Object.hasOwn(r.votes,id)):[];
+ if(d.queueSlot===r.end)d.queue=d.queue.filter(id=>!r.joined.includes(id));
+ r.end=r.start+SWIPE_LENGTH;return true
+}
 function ensureSwipeRound(d,t){
+ let changed=upgradeSwipeRound(d);
  const s=swipeSchedule(d,t);
- if(s.phase!=='open'||d.swipeRound?.start===s.start)return false;
- // Snapshot membership at opening. No real IDs or aliases are projected.
+ if(s.phase!=='open'||d.swipeRound?.start===s.start)return changed;
  let cards=d.users.filter(swipeEligible).map(u=>({id:u.id,token:uid()}));
  for(let i=cards.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[cards[i],cards[j]]=[cards[j],cards[i]]}
- d.swipeRound={start:s.start,end:s.end,cards,votes:{},settledAt:null};
+ d.swipeRound={start:s.start,end:s.end,cards,votes:{},joined:[],settledAt:null};
  return true
 }
 function swipeChoices(d,id,round=d.swipeRound){
@@ -174,19 +175,17 @@ function swipeChoices(d,id,round=d.swipeRound){
  return round.cards.flatMap((c,i)=>c.id!==id&&swipeEligible(user(d,c.id))?[{...c,index:i,vote:v[i]||'-'}]:[])
 }
 function swipeVote(d,id,token,start,liked,t=Date.now()){
- const s=swipeSchedule(d,t),r=d.swipeRound,w=swipeWindow(r,t);
- if(s.phase!=='open'||!r||r.start!==start||r.start!==s.start||r.settledAt!==null||typeof liked!=='boolean'||w.phase!=='pre'||w.slot!==r.end||!canQueue(d,id,w,t))return false;
+ const s=swipeSchedule(d,t),r=d.swipeRound;
+ if(s.phase!=='open'||!r||r.start!==start||r.start!==s.start||typeof liked!=='boolean'||!canSwipe(d,id,r,t))return false;
  const c=swipeChoices(d,id,r).find(x=>x.token===token&&x.vote==='-');
  if(!c)return false;
  const previous=(r.votes[id]||'').padEnd(r.cards.length,'-');
  r.votes[id]=previous.slice(0,c.index)+(liked?'R':'L')+previous.slice(c.index+1);
- // Voting explicitly opts the participant into the next midnight batch, including its
- // ordinary fallback. Cancelling normal pre-registration also cancels pairing.
  return swipeEnroll(d,id,r,t)
 }
 function settleSwipeRound(d,t){
- const r=d.swipeRound;
- if(!r||r.settledAt!==null||t<r.end)return false;
+ const changed=upgradeSwipeRound(d),r=d.swipeRound;
+ if(!r||r.settledAt!==null||t<r.end)return changed;
  const ids=r.cards.map(c=>c.id),index=new Map(ids.map((id,i)=>[id,i])),eligible=new Set(ids.filter(id=>swipeEligible(user(d,id))));
  const voters=Object.keys(r.votes).filter(id=>eligible.has(id));
  const counts=new Map();
@@ -195,39 +194,43 @@ function settleSwipeRound(d,t){
  const pick=arr=>arr.length?arr[Math.floor(Math.random()*arr.length)]:null;
  const winner=pick(leaders),gift=winner?pick(Object.keys(GIFT_TYPES)):null;
  if(winner)giftChange(d,winner,gift,1,'스와이핑 이벤트 보상',t);
- const w=swipeWindow(r,t),paired=[],special=swipeSpecial(r);
- if(w.phase==='live'&&w.slot===r.end&&(special||d.queueSlot===w.slot)){
-  // Maximum-cardinality mutual-like matching, respecting position and existing
-  // rooms. Use the same queue so withdrawn users and priority requests are excluded.
-  const pool=[...new Set(special?(r.joined||[]):d.queue)].filter(id=>voters.includes(id)&&canQueue(d,id,w,t)).map(id=>({id,p:normalizePosition(user(d,id).position)}));
+ const paired=[],stats={mutual:0,oneway:0,random:0},deadline=r.end+SWIPE_CHAT_LENGTH;
+ if(t<deadline){
+  // One maximum matching per priority tier, preserving the same position,
+  // Saturday answer, and duplicate-active-pair restrictions in every tier.
+  let pool=[...new Set(r.joined||[])].filter(id=>voters.includes(id)&&!pendingPriority(d,id)&&saturdayEligible(d,id,r.end)).map(id=>({id,p:normalizePosition(user(d,id).position)}));
   for(let i=pool.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]]}
   pool.sort((a,b)=>Number(priorityPosition(b.p))-Number(priorityPosition(a.p)));
-  const blocked=activePairExclusions(d,pool);
-  const graph=pool.map((a,i)=>pool.flatMap((b,j)=>i!==j&&!blocked[i].has(j)&&compatiblePositions(a.p,b.p)&&sameSaturdayAnswer(d,a.id,b.id,t)&&r.votes[a.id][index.get(b.id)]==='R'&&r.votes[b.id][index.get(a.id)]==='R'?[j]:[]));
-  const matches=graphMatching(graph);
-  for(let i=0;i<matches.length;i++)if(matches[i]>i){const a=pool[i].id,b=pool[matches[i]].id;let room=createRoom(d,a,b,'swipe',t);room.matchMode='swipe';room.matchSlot=w.slot;paired.push(a,b)}
-  if(special){
-   // At a weekday event settlement, only event participants can fall back to
-   // random pairing. Do not open the ordinary queue or accept live requests.
-   const remain=pool.map(p=>p.id).filter(id=>!activeInSlot(d,id,w.slot));
-   for(const [a,b] of positionPairs(d,remain)){let room=createRoom(d,a,b,'random',t);room.matchMode='swipe-fallback';room.matchSlot=w.slot;room.messages.push({system:true,text:'스와이핑 이벤트 랜덤 매칭으로 연결된 대화입니다.',time:t})}
+  const liked=(a,b)=>r.votes[a]?.[index.get(b)]==='R';
+  const tiers=[['mutual',(a,b)=>liked(a,b)&&liked(b,a)],['oneway',(a,b)=>liked(a,b)||liked(b,a)],['random',()=>true]];
+  for(const [tier,accept] of tiers){
+   const blocked=activePairExclusions(d,pool);
+   const graph=pool.map((a,i)=>pool.flatMap((b,j)=>i!==j&&!blocked[i].has(j)&&compatiblePositions(a.p,b.p)&&sameSaturdayAnswer(d,a.id,b.id,r.end)&&accept(a.id,b.id)?[j]:[]));
+   const match=graphMatching(graph);
+   for(let i=0;i<match.length;i++)if(match[i]>i){
+    const a=pool[i].id,b=pool[match[i]].id,room=createRoom(d,a,b,tier==='mutual'?'swipe':tier==='oneway'?'swipe-oneway':'random',t);
+    room.matchMode=tier==='mutual'?'swipe':tier==='oneway'?'swipe-oneway':'swipe-fallback';
+    room.matchSlot=swipeSlot(r);room.swipeDeadline=deadline;room.expires=deadline;
+    if(tier!=='mutual')room.messages.push({system:true,text:tier==='oneway'?'스와이핑 이벤트에서 한쪽의 좋아요로 연결된 대화입니다.':'스와이핑 이벤트 랜덤 매칭으로 연결된 대화입니다.',time:t});
+    room.messages.push({system:true,text:'이벤트 대화는 한국시간 오후 9시까지 이용할 수 있으며 연장할 수 없어요.',time:t});
+    paired.push(a,b);stats[tier]++;
+   }
+   pool=pool.filter((_,i)=>match[i]<0);
   }
  }
- // Keep aggregate outcome and only the members involved; remove individual votes
- // and card tokens after settlement. The award and rooms commit with this marker.
- d.swipeRound={start:r.start,end:r.end,settledAt:t,winner,gift,likes:max,participants:voters.length,paired};
+ d.swipeRound={start:r.start,end:r.end,settledAt:t,winner,gift,likes:max,participants:voters.length,paired,stats};
  return true
 }
 function swipeProjection(d,id,t=Date.now()){
  const admin=id==='master',u=user(d,id);
  if(!admin&&!swipeEligible(u))return null;
  const s=swipeSchedule(d,t),r=d.swipeRound;
- const result=r?.settledAt!=null?{start:r.start,matched:r.paired.includes(id),reward:r.winner===id?r.gift:null,...(admin?{winner:r.winner?user(d,r.winner)?.nick||'탈퇴 회원':null,gift:r.gift,likes:r.likes,participants:r.participants,pairs:r.paired.length/2}:{})}:null;
+ const result=r?.settledAt!=null?{start:r.start,matched:r.paired.includes(id),reward:r.winner===id?r.gift:null,...(admin?{winner:r.winner?user(d,r.winner)?.nick||'탈퇴 회원':null,gift:r.gift,likes:r.likes,participants:r.participants,pairs:r.stats?.mutual??r.paired.length/2,onewayPairs:r.stats?.oneway??0,randomPairs:r.stats?.random??0}:{})}:null;
  const base={...s,result};
  if(admin)return {...base,anchor:d.swipeStart??null,participants:r?.settledAt===null?Object.keys(r.votes).length:0};
  if(s.phase!=='open'||r?.start!==s.start||r.settledAt!==null)return base;
  const choices=swipeChoices(d,id,r),left=choices.filter(c=>c.vote==='-'),next=left[0],candidate=next&&user(d,next.id);
- return {...base,canVote:canQueue(d,id,swipeWindow(r,t),t),joined:swipeJoined(d,id,r),hasVoted:Object.hasOwn(r.votes,id),eventOnly:swipeSpecial(r),total:choices.length,remaining:left.length,card:candidate?{token:next.token,relationship:candidate.relationship,position:normalizePosition(candidate.position),appeal:candidate.appeal}:null};
+ return {...base,canVote:canSwipe(d,id,r,t),joined:swipeJoined(d,id,r),hasVoted:Object.hasOwn(r.votes,id),eventOnly:true,total:choices.length,remaining:left.length,card:candidate?{token:next.token,relationship:candidate.relationship,position:normalizePosition(candidate.position),appeal:candidate.appeal}:null};
 }
 function processMatching(d,t=Date.now()){
  let w=matchWindow(t),changed=settleSwipeRound(d,t);
@@ -308,14 +311,14 @@ function hasIdentityAccess(r,id){return !!(r?.reveal?.accepted||r?.identityCheck
 function identityRequest(r,id){const q=r?.identityChecks?.[id];return q?.status==='pending'?q:null}
 function pendingExtension(r){return r?.extensionRequest?.status==='pending'?r.extensionRequest:null}
 function canRequestIdentity(d,r,id){return !!(r&&!r.ended&&r.pair.includes(id)&&now(d)<r.expires&&!hasIdentityAccess(r,id)&&!identityRequest(r,id)&&countGift(d,id,'identity')>0)}
-function canRequestExtension(d,r,id){return !!(r&&!r.ended&&r.pair.includes(id)&&now(d)<r.expires&&!r.extended&&!pendingExtension(r)&&countGift(d,id,'extend')>0)}
+function canRequestExtension(d,r,id){return !!(r&&!r.ended&&r.pair.includes(id)&&now(d)<r.expires&&!r.swipeDeadline&&!r.extended&&!pendingExtension(r)&&countGift(d,id,'extend')>0)}
 function refundChatTicket(d,q,type){if(q?.reserved){q.reserved=false;if(user(d,q.requester))giftChange(d,q.requester,type,1,'반환')}}
 function refundPendingChatTickets(d,r){let q=pendingExtension(r);if(q){refundChatTicket(d,q,'extend');q.status='expired';q.resolvedAt=now(d);r.extend=[]}for(const q of Object.values(r.identityChecks||{})){if(q.status==='pending'){refundChatTicket(d,q,'identity');q.status='expired';q.resolvedAt=now(d)}}}
 function requestIdentity(d,r,id){if(!canRequestIdentity(d,r,id))return false;giftChange(d,id,'identity',-1,'사용');(r.identityChecks??={})[id]={requester:id,status:'pending',reserved:true,requestedAt:now(d)};addNote(r,'정체 확인하기 티켓 요청이 전송되었습니다.',now(d));return true}
 function acceptReveal(d,r,id){if(!r||r.ended||!r.pair.includes(id)||now(d)>=r.expires)return false;let q=identityRequest(r,opposite(r,id));if(!q)return false;q.status='accepted';q.reserved=false;q.resolvedAt=now(d);addNote(r,'정체 확인 요청에 동의했습니다. 요청자에게만 상대의 가입 닉네임이 공개되었습니다.',now(d));return true}
 function declineIdentity(d,r,id){if(!r||r.ended||!r.pair.includes(id)||now(d)>=r.expires)return false;let q=identityRequest(r,opposite(r,id));if(!q)return false;refundChatTicket(d,q,'identity');q.status='declined';q.resolvedAt=now(d);addNote(r,'정체 확인 요청이 거절되었습니다. 티켓은 요청자에게 반환되었습니다.',now(d));return true}
-function extendRoom(d,r,id){if(!r||r.ended||r.extended||!r.pair.includes(id)||now(d)>=r.expires)return false;let q=pendingExtension(r);if(q){if(q.requester===id)return false;q.status='accepted';q.reserved=false;q.resolvedAt=now(d);r.extend=[q.requester,id];r.extended=true;r.expires=r.started+48*H;addNote(r,'대화 연장에 동의했습니다. 두 사람 모두 매칭 시작 시점부터 총 48시간 동안 대화할 수 있어요.',now(d));return true}if(!canRequestExtension(d,r,id))return false;giftChange(d,id,'extend',-1,'사용');r.extensionRequest={requester:id,status:'pending',reserved:true,requestedAt:now(d)};r.extend=[id];addNote(r,'대화 연장권 사용 요청이 전송되었습니다.',now(d));return true}
-function declineExtension(d,r,id){if(!r||r.ended||r.extended||!r.pair.includes(id)||now(d)>=r.expires)return false;let q=pendingExtension(r);if(!q||q.requester===id)return false;refundChatTicket(d,q,'extend');q.status='declined';q.resolvedAt=now(d);r.extend=[];addNote(r,'대화 연장 요청이 거절되었습니다. 연장권은 요청자에게 반환되었습니다.',now(d));return true}
+function extendRoom(d,r,id){if(!r||r.ended||r.swipeDeadline||r.extended||!r.pair.includes(id)||now(d)>=r.expires)return false;let q=pendingExtension(r);if(q){if(q.requester===id)return false;q.status='accepted';q.reserved=false;q.resolvedAt=now(d);r.extend=[q.requester,id];r.extended=true;r.expires=r.started+48*H;addNote(r,'대화 연장에 동의했습니다. 두 사람 모두 매칭 시작 시점부터 총 48시간 동안 대화할 수 있어요.',now(d));return true}if(!canRequestExtension(d,r,id))return false;giftChange(d,id,'extend',-1,'사용');r.extensionRequest={requester:id,status:'pending',reserved:true,requestedAt:now(d)};r.extend=[id];addNote(r,'대화 연장권 사용 요청이 전송되었습니다.',now(d));return true}
+function declineExtension(d,r,id){if(!r||r.ended||r.swipeDeadline||r.extended||!r.pair.includes(id)||now(d)>=r.expires)return false;let q=pendingExtension(r);if(!q||q.requester===id)return false;refundChatTicket(d,q,'extend');q.status='declined';q.resolvedAt=now(d);r.extend=[];addNote(r,'대화 연장 요청이 거절되었습니다. 연장권은 요청자에게 반환되었습니다.',now(d));return true}
 function addNote(r,text,t){r.messages.push({system:true,text,time:t})}
 function countGift(d,id,type){return Math.max(0,Number(d.gifts?.[id]?.[type])||0)}
 function totalGifts(d,id){return Object.keys(GIFT_TYPES).reduce((sum,type)=>sum+countGift(d,id,type),0)}
@@ -572,6 +575,22 @@ function applyMineAction(g,action,index){
  if(g.status!=='playing'||g.won||g.lost||!Number.isInteger(index)||index<0||index>=g.cells.length)return false;
  let cell=g.cells[index];
  if(action==='flag'){if(cell==='flag'){g.cells[index]='hidden';g.flags--}else if(cell==='hidden'&&g.flags<g.mineCount){g.cells[index]='flag';g.flags++}else return false;g.moves++;return true}
+ // A revealed number can act on its neighborhood, based solely on
+ // information visible to the player. Never consult hidden mines to auto-flag.
+ if(action==='smart'){
+  if(typeof cell!=='number'||cell===0||!g.mines)return false;
+  const neighbors=mineNeighbors(g.size,index),hidden=neighbors.filter(i=>g.cells[i]==='hidden'),flags=neighbors.filter(i=>g.cells[i]==='flag').length;
+  if(!hidden.length)return true;
+  if(flags===cell){
+   // Chording with incorrect flags can still lose, just as a normal reveal.
+   for(const i of hidden){if(g.lost||g.won)break;if(g.cells[i]==='hidden')applyMineAction(g,'open',i)}
+   return true
+  }
+  if(flags+hidden.length===cell&&g.flags+hidden.length<=g.mineCount){
+   for(const i of hidden)g.cells[i]='flag';g.flags+=hidden.length;g.moves++;
+  }
+  return true
+ }
  if(action!=='open'||cell!=='hidden')return false;
  if(!g.mines){let safe=new Set([index,...mineNeighbors(g.size,index)]),places=puzzleShuffle(g.cells.map((_,i)=>i).filter(i=>!safe.has(i))).slice(0,g.mineCount);g.mines=Array(g.cells.length).fill(false);for(let i of places)g.mines[i]=true}
  g.moves++;

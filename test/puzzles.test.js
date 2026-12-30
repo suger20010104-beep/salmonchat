@@ -28,3 +28,14 @@ test('Sudoku solves and pays once per level; board persists after serialization'
 test('new games share the existing five-play solo limit and not the PvP limit',async()=>{
  let d=setup();await assert.rejects(start(d,'mines',3));assert.equal(E.dailyUsage(d,'a').solo,0);for(let game of ['number','blocks','mines','sudoku','spider']){await start(d,game);await act(d,'finish')}assert.equal(E.dailyUsage(d,'a').solo,5);assert.equal(E.dailyUsage(d,'a').pvp,0);await assert.rejects(start(d,'mines'));await assert.rejects(start(d,'sudoku'));
 });
+
+test('mine number tap flags all remaining forced mines, opens safe neighborhood, and preserves wrong-flag risk',()=>{
+ const board=()=>{const g={...E.newMinesState('a',1),size:5,mineCount:2,cells:Array(25).fill('hidden'),mines:Array(25).fill(false)};g.mines[0]=true;g.mines[24]=true;return g};
+ let g=board(); // open all safe neighbors of index 6 except index 0
+ for(const i of [6,1,2,5,7,10,11,12]){g.cells[i]=E.mineNeighbors(5,i).filter(k=>g.mines[k]).length;g.revealed++}
+ assert.equal(g.cells[6],1);assert(E.applyMineAction(g,'smart',6));assert.equal(g.cells[0],'flag');assert.equal(g.flags,1);assert(!g.lost);
+ g=board();assert(E.applyMineAction(g,'open',6));assert(E.applyMineAction(g,'flag',0));
+ assert(E.applyMineAction(g,'smart',6));assert(E.mineNeighbors(5,6).filter(i=>i!==0).every(i=>typeof g.cells[i]==='number'));assert(!g.lost);
+ g=board();assert(E.applyMineAction(g,'open',6));assert(E.applyMineAction(g,'flag',1));assert(E.applyMineAction(g,'smart',6));assert(g.lost);assert.equal(g.cells[0],'hit');
+ g=board();assert(E.applyMineAction(g,'open',6));const before=structuredClone(g);assert(E.applyMineAction(g,'smart',6));assert.deepEqual(g,before);
+});

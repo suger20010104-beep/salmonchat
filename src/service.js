@@ -90,7 +90,7 @@ export async function command(d,id,cmd,v={}){
    const t=Date.now(),start=E.swipeDateStart(v.date);
    check(start!==null&&start>t,'아직 21시가 지나지 않은 날짜를 선택해 주세요. (한국시간)');
    check(E.swipeSchedule(d,t).phase!=='open','진행 중인 이벤트는 변경할 수 없어요.',409);
-   d.swipeStart=start;return {message:'스와이핑 이벤트 날짜를 등록했어요. 지정한 날 21시에 한 번만 열립니다.'};
+   d.swipeStart=start;return {message:'스와이핑 이벤트 날짜를 등록했어요. 지정일 21시부터 다음 날 오전 9시까지 열립니다.'};
   }
   if(cmd==='alias'){let t=E.user(d,v.id),alias=text(v.alias,30);check(t&&!d.users.some(x=>x.id!==t.id&&x.alias?.toLowerCase()===alias.toLowerCase()),'이미 사용 중인 익명 닉네임이거나 회원이 없어요.');t.alias=alias;if(v.approve===true)t.status='approved';for(const ar of E.activeRooms(d,t.id))ar.aliases[t.id]=alias;return {message:'회원 정보를 저장했어요.'}}
   if(cmd==='delete'){let t=E.user(d,v.id);check(t,'회원을 찾을 수 없어요.');for(const ar of E.activeRooms(d,t.id))E.endRoom(d,ar,Date.now(),'회원 탈퇴');E.pvpLeaveState(d.pvp,t.id,'회원 탈퇴');revoke(d,t.id);d.users=d.users.filter(x=>x.id!==t.id);d.queue=d.queue.filter(x=>x!==t.id);delete d.saves[t.id];delete d.gifts[t.id];delete d.coins[t.id];delete d.solos[t.id];delete d.dailyUsage[t.id];for(const post of d.boardPosts||[])if(post.authorId===t.id)post.authorId=null;for(let a of Object.values(d.saturdayAnswers))delete a[t.id];for(let q of d.priorityRequests)if(q.userId===t.id&&q.status==='pending')q.status='cancelled';return {message:'탈퇴 처리했어요.'}}
@@ -148,7 +148,7 @@ export async function command(d,id,cmd,v={}){
  case 'identity-request':check(E.requestIdentity(d,r,id),'정체 확인 요청을 할 수 없어요.');return {message:'정체 확인 요청을 보냈어요.'};
  case 'identity-accept':check(E.acceptReveal(d,r,id),'받은 요청이 없어요.');return {message:'정체 확인에 동의했어요.'};
  case 'identity-decline':check(E.declineIdentity(d,r,id),'받은 요청이 없어요.');return {message:'정체 확인 요청을 거절했어요.'};
- case 'extend-request':check(E.canRequestExtension(d,r,id)&&E.extendRoom(d,r,id),'연장권이 부족하거나 이미 요청했어요.');return {message:'연장 요청을 보냈어요.'};
+ case 'extend-request':check(!r.swipeDeadline,'스와이핑 이벤트 대화는 오후 9시에 종료되며 연장할 수 없어요.');check(E.canRequestExtension(d,r,id)&&E.extendRoom(d,r,id),'연장권이 부족하거나 이미 요청했어요.');return {message:'연장 요청을 보냈어요.'};
  case 'extend-accept':check(r&&E.pendingExtension(r)?.requester!==id&&E.pendingExtension(r)&&E.extendRoom(d,r,id),'받은 요청이 없어요.');return {message:'대화가 총 48시간으로 연장됐어요.'};
  case 'extend-decline':check(E.declineExtension(d,r,id),'받은 요청이 없어요.');return {message:'연장 요청을 거절했어요.'};
  case 'leave':check(r,'현재 대화가 없어요.');E.endRoom(d,r,Date.now(),'나가기');return {goto:E.active(d,id)?'chat':'history',message:'대화를 종료했어요.'};

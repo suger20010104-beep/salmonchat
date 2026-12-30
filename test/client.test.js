@@ -372,7 +372,8 @@ test('swipe admin date form, member cards, touch gesture and button connect mutu
   b("navTo('swipe');liveHandleClick('swipe-choice',{dataset:{liked:'true'}})");
   await b("liveChain");await new Promise(r=>setTimeout(r,0));
   assert(d.swipeRound.joined.includes(bid));assert.equal(d.queue.length,0);assert.equal(d.rooms.length,0);
-  Date.now=()=>anchor+10800000;await a("liveFetch(null,{},true)");await b("liveFetch(null,{},true)");
+  Date.now=()=>anchor+10800000;await a("liveFetch(null,{},true)");assert.equal(d.rooms.length,0);
+  Date.now=()=>anchor+43200000;await a("liveFetch(null,{},true)");await b("liveFetch(null,{},true)");
   assert.equal(d.rooms[0].kind,'swipe');assert.equal(d.giftLogs.length,1);
   a("assert.equal(page,'chat');assert(app.innerHTML.includes('서로 좋아요를 선택해 연결'))");b("assert.equal(page,'chat')");
   await master("liveFetch(null,{},true)");master("assert(app.innerHTML.includes('상호 좋아요 매칭 1쌍'));assert(app.innerHTML.includes('지급'));assert(app.innerHTML.includes('다음 일정 미등록'))");
@@ -546,4 +547,31 @@ test('2048 touch guard suppresses pull to refresh and board browser gestures, al
  assert.match(css,/\.number-direction-pad\{[^}]*grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/);
  assert.match(css,/\.number-direction-pad \.number-direction\{[^}]*min-height:52px/);
  assert.match(code,/addEventListener\('touchmove',protectNumberTouch,\{passive:false,capture:true\}\)/);
+});
+
+test('mobile mine hold toggles flag without opening, drag cancels, short tap reveals, and number tap smart-chords',async()=>{
+ const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'지뢰터치',password:'goodpass123',relationship:'없음',position:'M',appeal:'테스트'},true)");
+ const id=a('getSession()');await command(d,'master','alias',{id,alias:'연어',approve:true});await a("liveFetch(null,true)");
+ a("selectMiniGame(read(),currentUser(read()),'mines')");await a("liveRequest('solo-start',{game:'mines',level:1},true)");
+ a(`assert(app.innerHTML.includes('길게 깃발'));
+ const down=handlers.pointerdown.find(f=>f.toString().includes('mineHold={'));
+ const up=handlers.pointerup.find(f=>f.toString().includes('const hold=mineHold'));
+ const move=handlers.pointermove.find(f=>f.toString().includes('mineHold.moved'));
+ const buttonAt=i=>({dataset:{cell:String(i)},disabled:false});
+ const eventAt=(i,x=20,y=20)=>({pointerType:'touch',isPrimary:true,pointerId:12,clientX:x,clientY:y,target:{closest:()=>buttonAt(i)}});
+ down(eventAt(0));mineHold.started-=500;up(eventAt(0));liveHandleClick('mine-cell',buttonAt(0));`);
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));
+ a(`assert.equal(puzzleState('mines').cells[0],'flag');down(eventAt(0));mineHold.started-=500;up(eventAt(0));liveHandleClick('mine-cell',buttonAt(0));`);
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));
+ a(`assert.equal(puzzleState('mines').cells[0],'hidden');down(eventAt(0));mineHold.started-=500;move(eventAt(0,70,20));up(eventAt(0,70,20));liveHandleClick('mine-cell',buttonAt(0));assert.equal(livePending,0);
+ down(eventAt(0));up(eventAt(0));liveHandleClick('mine-cell',buttonAt(0));`);
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));a("assert.equal(puzzleState('mines').cells[0],0)");
+ // Set a deterministic visible number/hidden-neighbor situation, then use
+ // the same clickable number and actual service command to resolve it.
+ const g=d.solos[id].g;g.mines=Array(81).fill(false);g.mines[0]=true;for(let i=72;i<81;i++)g.mines[i]=true;
+ g.cells=Array(81).fill('hidden');for(const i of [10,1,2,9,11,18,19,20])g.cells[i]=[10,1,9].includes(i)?1:0;g.revealed=8;g.flags=0;
+ await a("liveFetch(null,{},true)");
+ a("assert(app.innerHTML.includes('주변 지뢰 1개 · 터치해 주변 자동 처리'));liveHandleClick('mine-cell',buttonAt(10))");
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));a("assert.equal(puzzleState('mines').cells[0],'flag')");
 });

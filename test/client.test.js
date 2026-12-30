@@ -575,3 +575,20 @@ test('mobile mine hold toggles flag without opening, drag cancels, short tap rev
  a("assert(app.innerHTML.includes('주변 지뢰 1개 · 터치해 주변 자동 처리'));liveHandleClick('mine-cell',buttonAt(10))");
  await a("liveChain");await new Promise(r=>setTimeout(r,0));a("assert.equal(puzzleState('mines').cells[0],'flag')");
 });
+
+test('swipe display uses 09:00 matching and 21:00 chat end everywhere, never ordinary midnight for joined members', async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`
+ const u={id:'copy-user',nick:'테스트',alias:'달',status:'approved',position:'M'},d=initial(),start=Date.parse('2027-01-08T21:00:00+09:00');
+ d.users.push(u);d.saturdayQuestion={id:'q',text:'질문',options:['A','B','C']};
+ const sw={start,end:start+12*H,chatEnd:start+24*H,nextStart:start,phase:'open',joined:true,hasVoted:true,canVote:true,total:2,remaining:1,card:{token:'t',relationship:'없음',position:'M',appeal:'테스트'}};
+ d.swipe=sw;
+ function verifyEventMarkup(markup){assert(markup.includes('오전 9시'));assert(!markup.includes('자정'));assert(!markup.includes('24:00'))}
+ for(const hours of [0,4,11]){
+  d.clockOffset=start+hours*H-Date.now();verifyEventMarkup(matchHero(d,u));verifyEventMarkup(swipeHomePanel(d));verifyEventMarkup(swipePage(d));verifyEventMarkup(swipePage(d,true));verifyEventMarkup(swipeStatusBadge(d));assert(swipePage(d).includes('오후 9시'));assert(!matchHero(d,u).includes('일반 자동 매칭'));assert(!matchHero(d,u).includes('00:00'));assert(matchHero(d,u).includes('스와이핑 자동 매칭'));
+ }
+ d.swipe={...sw,remaining:0,card:null};verifyEventMarkup(swipePage(d));assert(swipePage(d).includes('오전 9시에 자동 매칭'));
+ d.swipe={...sw,joined:false};d.clockOffset=start+H-Date.now();d.saturdayAnswers[saturdayKey(d)]={[u.id]:{choice:0}};assert(matchHero(d,u).includes('일반 자동 매칭'));assert(matchHero(d,u).includes('자정'));
+ d.swipe={...sw,joined:false,phase:'scheduled'};d.clockOffset=start-H-Date.now();verifyEventMarkup(swipeHomePanel(d));verifyEventMarkup(swipePage(d));
+ `);
+});

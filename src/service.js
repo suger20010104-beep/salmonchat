@@ -111,7 +111,7 @@ export async function command(d,id,cmd,v={}){
  }
  case 'swipe-enrollment':{
   check(E.swipeEnrollment(d,id,v.start,v.joined),'이벤트 시간이 종료되었거나 매칭 조건을 확인해 주세요.',409);
-  return {message:v.joined?'이벤트 매칭을 다시 신청했어요.':'이벤트 매칭 신청을 취소했어요.'};
+  return {message:v.joined?'이벤트 매칭을 다시 신청했어요. 오전 9시에 연결돼요.':'이벤트 매칭 신청을 취소했어요.'};
  }
  case 'board-post':{
   const t=Date.now();
@@ -139,7 +139,7 @@ export async function command(d,id,cmd,v={}){
   if(E.activeInSlot(d,id,w.slot))return {message:'답변을 제출했어요. 이번 회차에는 이미 연결된 대화가 있어요.'};
   if(E.pendingPriority(d,id))return {message:'답변을 제출했어요. 우선 매칭 요청을 기다려 주세요.'};
   if(!E.enqueueMatch(d,id,t))return {message:'답변을 제출했어요. 매칭 신청 조건과 프로필 포지션을 확인해 주세요.'};
-  if(w.phase==='pre')return {message:'답변 제출 및 토요일 자정 매칭 사전 신청이 완료됐어요.'};
+  if(w.phase==='pre')return {message:E.swipeSchedule(d,t).phase==='open'?'토요일 일반 매칭 사전 신청 완료. 스와이핑은 카드 선택 후 오전 9시 이벤트 매칭을 신청할 수 있어요.':'답변 제출 및 토요일 자정 매칭 사전 신청이 완료됐어요.'};
   E.processMatching(d,t);
   if(E.activeInSlot(d,id,w.slot))return {goto:'chat',message:'같은 답을 고른 상대와 연결됐어요.'};
   return {message:'답변 제출 및 자동 매칭 신청이 완료됐어요. 같은 답을 고른 상대를 기다리고 있어요.'}

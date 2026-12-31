@@ -518,7 +518,21 @@ html[data-custom-theme] .msg-read-status.is-unread{color:var(--muted)}
 .match-result-connector{color:var(--accent);display:flex}.match-result-connector svg{width:16px;height:16px}
 .match-result-meta{display:grid;gap:4px;font-size:11px;color:var(--muted);overflow-wrap:anywhere}.match-result-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap}
 @media(max-width:650px){.match-result-row{grid-template-columns:minmax(0,1fr) auto}.match-result-pair{grid-column:1/-1}.match-result-meta{grid-column:1}.match-result-actions{grid-column:2}.match-results-tabs .btn{flex:1 1 42%;font-size:12px}.match-result-group{padding:12px}.match-result-metrics>div{padding:8px}.match-participant-list{grid-template-columns:1fr}}
+
+/* Mobile app installation and public APK entry */
+.app-install-card{display:grid;gap:12px;align-content:start}
+.app-install-intro{display:flex;align-items:center;gap:14px;padding:14px 0 8px}
+.app-install-icon{width:54px;height:54px;flex:none;border-radius:15px;background:var(--accent);color:var(--accent-ink,#171016);display:grid;place-items:center}
+.app-install-icon .icon,.app-install-icon svg{width:29px;height:29px}
+.app-install-intro p,.app-install-steps{color:var(--muted);font-size:13px;line-height:1.6}
+.app-install-steps{margin:10px 0 14px;padding:13px 15px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+.app-install-steps strong{color:var(--ink);display:block;margin-bottom:5px}
+.app-install-download{text-decoration:none;display:inline-flex;align-items:center;justify-content:center;width:100%;min-height:46px;box-sizing:border-box}
+.app-install-later{width:100%}
+.app-install-auth{margin:15px auto 0;font-size:13px;text-align:center;display:block}
+.app-install-actions{display:grid;gap:8px;margin-top:10px}
+
 </style></head>
 <body><div id="app"></div><div id="modal-root"></div><div class="toast" id="toast" role="status"></div>
 <div id="live-connection" hidden style="position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:8px;text-align:center;background:#7c304e;color:white;font-size:13px">서버에 연결할 수 없어요. 다시 연결하는 중입니다.</div>
-<script src="/app.js?v=push-notifications-1" defer></script></body></html>
+<script src="/app.js?v=app-install-1" defer></script></body></html>

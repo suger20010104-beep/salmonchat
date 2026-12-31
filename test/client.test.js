@@ -6,9 +6,9 @@ import {webcrypto} from 'node:crypto';
 import {freshState,authCommand,command,project,maintain,digest} from '../src/service.js';
 const code=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const env={MASTER_PASSWORD:'test-only-admin-secret-123',MASTER_NICK:'master'};
-function client(d){let id=null,sessionHash='',handlers={},sessions=new Map(),els={app:{innerHTML:'',addEventListener(){}},'modal-root':{innerHTML:''},toast:{innerHTML:'',classList:{add(){},remove(){}}}};
+function client(d,opts={}){let id=null,sessionHash='',handlers={},sessions=new Map(),els={app:{innerHTML:'',addEventListener(){}},'modal-root':{innerHTML:''},toast:{innerHTML:'',classList:{add(){},remove(){}}}};
  const fetch=async(url,opts)=>{try{if(opts.method==='GET'){maintain(d,id);return {json:async()=>project(d,id,sessionHash)}}let {action,payload}=JSON.parse(opts.body);let result={};if(['signup','login','master-login','logout'].includes(action)){result=await authCommand(d,action,payload,env,'mock-client-'+(id||payload.nick),sessionHash);id=result.id;if(result.token)sessionHash=await digest(result.token);if(result.clearCookie)sessionHash=''}else result=await command(d,id,action,payload,{sessionHash});maintain(d,id);d.revision++;return {json:async()=>({...project(d,id,sessionHash),message:result?.message,goto:result?.goto})}}catch(e){return {json:async()=>({...project(d,id,sessionHash),error:e.message})}}};
- let ctx=vm.createContext({console,crypto:webcrypto,TextEncoder,Uint8Array,atob,btoa,Intl,Date,Math,structuredClone,fetch,URL,localStorage:{getItem(){throw Error('localStorage must not be used')},setItem(){throw Error('localStorage must not be used')}},sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},document:{getElementById:n=>els[n]||null,querySelector:()=>null,addEventListener(n,f){(handlers[n]??=[]).push(f)},activeElement:null,visibilityState:'visible'},window:{addEventListener(){}},setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},FormData:class{constructor(f){return Object.entries(f.values)}},assert,handlers});vm.runInContext(code,ctx);return x=>vm.runInContext(x,ctx)
+ let ctx=vm.createContext({console,crypto:webcrypto,TextEncoder,Uint8Array,atob,btoa,Intl,Date,Math,structuredClone,fetch,URL,localStorage:{getItem(){throw Error('localStorage must not be used')},setItem(){throw Error('localStorage must not be used')}},sessionStorage:opts.sessionStorage||{getItem(){return null},setItem(){},removeItem(){}},navigator:opts.navigator,document:{getElementById:n=>els[n]||null,querySelector:()=>null,addEventListener(n,f){(handlers[n]??=[]).push(f)},activeElement:null,visibilityState:'visible'},window:{addEventListener(){},...opts.window},setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},FormData:class{constructor(f){return Object.entries(f.values)}},assert,handlers});vm.runInContext(code,ctx);return x=>vm.runInContext(x,ctx)
 }
 test('production app renders and uses server sessions and game state',async()=>{let d=freshState(),a=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));a("assert(app.innerHTML.includes('회원가입'));assert(!app.innerHTML.includes('마스터 체험'))");await a("liveRequest('signup',{nick:'프로필A',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");let id=a('getSession()');assert(id);a("assert(app.innerHTML.includes('승인 대기 중'))");await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");await master("liveRequest('alias',{id:"+JSON.stringify(id)+",alias:'달빛',approve:true},true)");await a("liveFetch(null,true)");a("assert(app.innerHTML.includes('미니게임'));assert(!app.innerHTML.includes('미리보기 설정'));assert(!app.innerHTML.includes('데모 상대와 체험'));openBlockGame(read(),currentUser(read()));assert(page==='blockgame')");await a("liveRequest('solo-start',{game:'blocks'},true)");a("assert.equal(blockSession.status,'playing');assert.equal(blockSession.piece.cells.length,4)");await a("liveSoloAction('blocks','hold')");a("assert(blockSession.holdUsed)");await a("liveSoloAction('blocks','finish',{},true)");a("assert.equal(blockSession.status,'finished');navTo('home');assert.equal(page,'home');openPvpLobby('omok');assert(app.innerHTML.includes('대결 상대 찾기'))");await a("liveRequest('pvp-join',{game:'omok'},true)");a("assert(app.innerHTML.includes('상대를 기다리는 중'))");await a("liveRequest('logout',{},true)");a("assert(!getSession());assert(app.innerHTML.includes('로그인'))")})
 
@@ -814,4 +814,50 @@ test('profile opt-in requests permission on tap, subscribes the current browser 
  a("assert(registered);assert(subscription);assert(read().pushEnabled);assert(app.innerHTML.includes('알림 끄기'))");assert(d.pushSubscriptions[id]?.length===1);
  await a("togglePush(false)");a("assert(!subscription);assert(!read().pushEnabled);assert(app.innerHTML.includes('알림 켜기'))");assert(!d.pushSubscriptions[id]);
  a(`pendingPushRoom=${JSON.stringify(room.id)};assert(openPendingPushRoom(read()));assert.equal(page,'chat');assert.equal(selectedChatId,${JSON.stringify(room.id)});assert(pushViewingQuery().includes(encodeURIComponent(selectedChatId)));document.visibilityState='hidden';assert.equal(pushViewingQuery(),'');document.visibilityState='visible';modalOpen=true;assert.equal(pushViewingQuery(),'');modalOpen=false`);
+});
+
+test('Android first visit offers real public APK download; later dismisses this tab and profile/login link can reopen',async()=>{
+ const storage=new Map(),sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+ const a=client(freshState(),{navigator:{userAgent:'Mozilla/5.0 (Linux; Android 15; SM-S928N)'},sessionStorage});
+ await new Promise(r=>setTimeout(r,10));
+ a("assert(appInstallReady);assert(appInstallShowing);assert(modalOpen);assert(document.getElementById('modal-root').innerHTML.includes('연어팅 앱을 설치하시겠습니까?'));assert(document.getElementById('modal-root').innerHTML.includes('href=\"/downloads/salmonchat.apk\"'));assert(document.getElementById('modal-root').innerHTML.includes('download=\"salmonchat.apk\"'));assert(!document.getElementById('modal-root').innerHTML.includes('아이폰 · 아이패드'));assert(app.innerHTML.includes('앱 설치 안내'))");
+ assert.equal(storage.get('salmonchat-app-install-offer-v1'),'1');
+ a("liveHandleClick('modal-close',{dataset:{}});assert(!modalOpen);render();assert(!modalOpen);assert(liveHandleClick('app-install-open',{dataset:{}}));assert(appInstallShowing);closeModal()");
+ const b=client(freshState(),{navigator:{userAgent:'Android'},sessionStorage});
+ await new Promise(r=>setTimeout(r,10));
+ b("assert(!modalOpen);assert(appInstallOffered);assert(!maybeAppInstall())");
+});
+
+test('iPhone/iPad get Safari installation directions rather than APK; desktop does not interrupt login',async()=>{
+ const i=client(freshState(),{navigator:{userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'}});
+ const ipad=client(freshState(),{navigator:{userAgent:'Macintosh',platform:'MacIntel',maxTouchPoints:5}});
+ const pc=client(freshState(),{navigator:{userAgent:'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'}});
+ await new Promise(r=>setTimeout(r,10));
+ for(const a of [i,ipad])a("assert(appInstallShowing);assert(document.getElementById('modal-root').innerHTML.includes('홈 화면에 추가'));assert(!document.getElementById('modal-root').innerHTML.includes('href=\"/downloads/salmonchat.apk\"'))");
+ pc("assert(!modalOpen);assert(liveHandleClick('app-install-open',{dataset:{}}));assert(document.getElementById('modal-root').innerHTML.includes('홈 화면에 추가'));assert(document.getElementById('modal-root').innerHTML.includes('href=\"/downloads/salmonchat.apk\"'))");
+});
+
+test('APK launch, standalone iOS, ongoing chat and matching notice never display competing install popups',async()=>{
+ const storage=new Map(),sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)};
+ const location={href:'https://salmonchat.pages.dev/?from=android-app&chat=room123'},history={replaceState:(a,b,url)=>{location.href=url}};
+ const a=client(freshState(),{navigator:{userAgent:'Android'},window:{location,history},sessionStorage});
+ const pwa=client(freshState(),{navigator:{userAgent:'iPhone',standalone:true}});
+ await new Promise(r=>setTimeout(r,10));
+ a("assert(appInstallWrapper);assert(!modalOpen);assert.equal(pendingPushRoom,'room123');assert(!maybeAppInstall())");
+ assert.equal(location.href,'https://salmonchat.pages.dev/');
+ assert.equal(storage.get('salmonchat-android-wrapper-v1'),'1');
+ pwa("assert(!modalOpen);assert(isInstalledApp())");
+ a("appInstallWrapper=false;pendingPushRoom='';appInstallOffered=false;page='chat';assert(!maybeAppInstall());page='home';modal('토요일 질문','먼저 답해주세요');assert(!maybeAppInstall());assert(document.getElementById('modal-root').innerHTML.includes('토요일 질문'));closeModal();assert(maybeAppInstall())");
+});
+
+test('public APK lives in the static Pages output and has download-specific headers',()=>{
+ const apk=fs.readFileSync(new URL('../public/downloads/salmonchat.apk',import.meta.url));
+ const headers=fs.readFileSync(new URL('../public/_headers',import.meta.url),'utf8');
+ const routes=JSON.parse(fs.readFileSync(new URL('../public/_routes.json',import.meta.url),'utf8'));
+ assert.equal(apk.subarray(0,4).toString('hex'),'504b0304');
+ assert(apk.includes(Buffer.from('APK Sig Block 42')));
+ assert(apk.includes(Buffer.from('https://salmonchat.pages.dev/?from=android-app')));
+ assert.match(headers,/\/downloads\/salmonchat\.apk\s+Content-Type: application\/vnd\.android\.package-archive\s+Content-Disposition: attachment; filename="salmonchat\.apk"\s+Cache-Control: no-cache/);
+ assert.deepEqual(routes.include,['/api/*']);
+ assert.match(code,/APP_INSTALL_APK='\/downloads\/salmonchat\.apk'/);
 });

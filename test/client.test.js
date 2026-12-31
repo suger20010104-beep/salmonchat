@@ -549,7 +549,7 @@ test('2048 touch guard suppresses pull to refresh and board browser gestures, al
  assert.match(code,/addEventListener\('touchmove',protectNumberTouch,\{passive:false,capture:true\}\)/);
 });
 
-test('mobile mine hold toggles flag without opening, drag cancels, short tap reveals, and number tap smart-chords',async()=>{
+test('mobile mine hold toggles flag without opening, drag cancels, short tap reveals, and number tap requires manual flags',async()=>{
  const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
  await a("liveRequest('signup',{nick:'지뢰터치',password:'goodpass123',relationship:'없음',position:'M',appeal:'테스트'},true)");
  const id=a('getSession()');await command(d,'master','alias',{id,alias:'연어',approve:true});await a("liveFetch(null,true)");
@@ -572,8 +572,16 @@ test('mobile mine hold toggles flag without opening, drag cancels, short tap rev
  const g=d.solos[id].g;g.mines=Array(81).fill(false);g.mines[0]=true;for(let i=72;i<81;i++)g.mines[i]=true;
  g.cells=Array(81).fill('hidden');for(const i of [10,1,2,9,11,18,19,20])g.cells[i]=[10,1,9].includes(i)?1:0;g.revealed=8;g.flags=0;
  await a("liveFetch(null,{},true)");
- a("assert(app.innerHTML.includes('주변 지뢰 1개 · 터치해 주변 자동 처리'));liveHandleClick('mine-cell',buttonAt(10))");
- await a("liveChain");await new Promise(r=>setTimeout(r,0));a("assert.equal(puzzleState('mines').cells[0],'flag')");
+ a("assert(app.innerHTML.includes('주변 지뢰 1개 · 주변 깃발 수 일치 시 열기'));liveHandleClick('mine-cell',buttonAt(10));assert.equal(livePending,0)");
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));a("assert.equal(puzzleState('mines').cells[0],'hidden');assert.equal(puzzleState('mines').flags,0)");
+ // With manually placed flags and unopened safe neighbors, number taps open them.
+ g.cells=Array(81).fill('hidden');g.cells[10]=1;g.revealed=1;
+ await a("liveFetch(null,{},true)");
+ a("down(eventAt(0));mineHold.started-=500;up(eventAt(0));liveHandleClick('mine-cell',buttonAt(0))");
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));
+ a("assert.equal(puzzleState('mines').cells[0],'flag');assert(mineCanChord(puzzleState('mines'),10));liveHandleClick('mine-cell',buttonAt(10))");
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));
+ a("assert.equal(typeof puzzleState('mines').cells[1],'number');assert.equal(typeof puzzleState('mines').cells[9],'number');assert(!puzzleState('mines').lost)");
 });
 
 test('swipe display uses 09:00 matching and 21:00 chat end everywhere, never ordinary midnight for joined members', async()=>{
@@ -689,4 +697,74 @@ test('Saturday newcomer sees an anonymous profile before answering then swipes a
   b(`assert.equal(page,'swipe');assert.equal(read().swipe.canVote,true);assert(app.innerHTML.includes('기존 프로필'));assert(!app.innerHTML.includes('data-liked="true" disabled'));liveHandleClick('swipe-choice',{dataset:{liked:'true'}})`);
   await b("liveChain");await new Promise(r=>setTimeout(r,0));assert(d.swipeRound.joined.includes(b('getSession()')));
  }finally{Date.now=old}
+});
+
+test('chat message edit UI uses the original deadline, persists edits to the recipient, and hides the action after five minutes',async()=>{
+ const d=freshState(),old=Date.now,at=Date.parse('2027-01-07T15:00:00Z');Date.now=()=>at;
+ try{
+  const a=client(d),b=client(d);await new Promise(r=>setTimeout(r,5));
+  for(const [ce,n] of [[a,'A'],[b,'B']]){
+   await ce(`liveRequest('signup',{nick:'수정${n}',password:'1234',position:'M',relationship:'없음',appeal:'인사'},true)`);
+   await command(d,'master','alias',{id:ce('getSession()'),alias:'연어'+n,approve:true});
+  }
+  await a("liveRequest('match',{},true)");await b("liveRequest('match',{},true)");await a("liveFetch(null,{},true)");
+  const r=d.rooms[0],roomId=r.id;assert(r);
+  await a(`handlers.submit[0]({preventDefault(){},target:{id:'message-form',dataset:{roomId:${JSON.stringify(roomId)}},values:{message:'<b>수정 전</b>'},querySelector(){return null}}})`);
+  await b("liveFetch(null,{},true)");
+  const id=r.messages[0].id;
+  a("assert.equal(page,'chat');assert(app.innerHTML.includes('data-action=\"message-edit\"'));assert(app.innerHTML.includes('&lt;b&gt;수정 전&lt;/b&gt;'))");
+  b("assert(!app.innerHTML.includes('data-action=\"message-edit\"'));assert(app.innerHTML.includes('&lt;b&gt;수정 전&lt;/b&gt;'))");
+  Date.now=()=>at+60000;
+  a(`liveHandleClick('message-edit',{dataset:{roomId:${JSON.stringify(roomId)},messageId:${JSON.stringify(id)}}});assert(modalOpen);assert(document.getElementById('modal-root').innerHTML.includes('&lt;b&gt;수정 전&lt;/b&gt;'));assert(document.getElementById('modal-root').innerHTML.includes('04:00'))`);
+  await a(`handlers.submit[0]({preventDefault(){},target:{id:'message-edit-form',dataset:{roomId:${JSON.stringify(roomId)},messageId:${JSON.stringify(id)},editUntil:${at+300000}},values:{message:'새 내용 🐟'},querySelector(){return null}}})`);
+  await b("liveFetch(null,{},false)");
+  a("assert(!modalOpen);assert(app.innerHTML.includes('새 내용 🐟'));assert(app.innerHTML.includes('수정됨'));assert(app.innerHTML.includes('data-action=\"message-edit\"'))");
+  b("assert(app.innerHTML.includes('새 내용 🐟'));assert(app.innerHTML.includes('수정됨'));assert(!app.innerHTML.includes('수정 전'));assert(!app.innerHTML.includes('data-action=\"message-edit\"'))");
+  Date.now=()=>at+299999;
+  a(`liveHandleClick('message-edit',{dataset:{roomId:${JSON.stringify(roomId)},messageId:${JSON.stringify(id)}}});assert(modalOpen);assert(document.getElementById('modal-root').innerHTML.includes('00:01'))`);
+  Date.now=()=>at+300000;
+  a(`let editButton={dataset:{editUntil:String(${at+300000})},hidden:false,disabled:false},saveButton={disabled:false},clock={textContent:''},err={textContent:''},form={dataset:{editUntil:String(${at+300000})},querySelector:()=>saveButton};
+  const getElement=document.getElementById;document.getElementById=n=>({'message-edit-form':form,'message-edit-countdown':clock,'modal-error':err}[n]||getElement(n));
+  document.querySelectorAll=()=>[editButton];refreshMessageEditControls(now(read()));assert(editButton.hidden&&editButton.disabled);assert(saveButton.disabled);assert.equal(clock.textContent,'00:00');assert(err.textContent.includes('지났어요'));document.getElementById=getElement;document.querySelectorAll=()=>[];closeModal();render();assert(!app.innerHTML.includes('data-action=\"message-edit\"'));assert(app.innerHTML.includes('수정됨'))`);
+  a(`liveHandleClick('message-edit',{dataset:{roomId:${JSON.stringify(roomId)},messageId:${JSON.stringify(id)}}});assert(!modalOpen)`);
+ }finally{Date.now=old}
+});
+
+test('master result tabs display dates, participant lists and delete records without ending chat rooms',async()=>{
+ const d=freshState(),old=Date.now,start=Date.parse('2027-01-07T21:00:00+09:00');Date.now=()=>start;
+ try{
+  const master=client(d),a=client(d),b=client(d);await new Promise(r=>setTimeout(r,5));
+  for(const [ce,n] of [[a,'A'],[b,'B']]){
+   await ce(`liveRequest('signup',{nick:'결과${n}',password:'1234',position:'M',relationship:'없음',appeal:'인사'},true)`);
+   await command(d,'master','alias',{id:ce('getSession()'),alias:'연어'+n,approve:true});
+  }
+  d.swipeStart=start;maintain(d);
+  for(const ce of [a,b]){await ce("liveFetch(null,{},true)");ce("navTo('swipe');liveHandleClick('swipe-choice',{dataset:{liked:'false'}})");await ce("liveChain");await new Promise(r=>setTimeout(r,0))}
+  await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");
+  master("navTo('logs');assert(app.innerHTML.includes('매칭 결과'));assert(app.innerHTML.includes('스와이핑 매칭'));assert(app.innerHTML.includes('금요일 매칭'));assert(app.innerHTML.includes('토요일 매칭'));assert(app.innerHTML.includes('일요일 매칭'));assert(app.innerHTML.includes('스와이핑 참여자 명단 (2명)'));assert(app.innerHTML.includes('결과A'));assert(app.innerHTML.includes('결과B'))");
+  Date.now=()=>start+12*3600000;await master("liveFetch(null,{},true)");
+  const room=d.rooms[0];assert(room);
+  master("assert(app.innerHTML.includes('2027-01-07 시작'));assert(app.innerHTML.includes('매칭 완료'));assert(app.innerHTML.includes('스와이핑 랜덤'));liveHandleClick('match-results-tab',{dataset:{type:'fri'}});assert(app.innerHTML.includes('해당 매칭 기록이 없어요'));liveHandleClick('match-results-tab',{dataset:{type:'swipe'}})");
+  master(`liveHandleClick('match-result-delete',{dataset:{roomId:${JSON.stringify(room.id)}}});assert(modalOpen);assert(document.getElementById('modal-root').innerHTML.includes('실제 대화방은 유지'));liveHandleClick('match-result-delete-confirm',{dataset:{roomId:${JSON.stringify(room.id)}}})`);
+  await master("liveChain");await new Promise(r=>setTimeout(r,0));
+  master("assert(!app.innerHTML.includes('class=\"match-result-row\"'));assert(app.innerHTML.includes('스와이핑 참여자 명단 (2명)'))");
+  assert(!room.ended);await a("liveFetch(null,{},true)");a("assert.equal(page,'chat');assert(!('matchGroups' in read()))");
+  master(`liveHandleClick('match-result-delete',{dataset:{groupKey:'swipe:'+ ${start}}});liveHandleClick('match-result-delete-confirm',{dataset:{groupKey:'swipe:'+ ${start}}})`);
+  await master("liveChain");await new Promise(r=>setTimeout(r,0));
+  master("assert(app.innerHTML.includes('해당 매칭 기록이 없어요'))");assert(!room.ended);
+ }finally{Date.now=old}
+});
+
+test('chat identity guessing menu opens nickname list, confirm and private reward result; repeat is disabled',async()=>{
+ const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'추리자',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");
+ const id=a('getSession()');await command(d,'master','alias',{id,alias:'달',approve:true});
+ d.users.push({id:'guess-peer',nick:'정답🐟',alias:'별',status:'approved',position:'M'},{id:'guess-extra',nick:'다른 회원',alias:'바다',status:'approved',position:'M'});
+ const {createRoom}=await import('../src/engine.js');const room=createRoom(d,id,'guess-peer');
+ await a("liveFetch(null,{},true)");
+ a(`assert(app.innerHTML.includes('정체 맞추기'));assert(app.innerHTML.indexOf('정체 확인하기')<app.innerHTML.indexOf('정체 맞추기'));liveHandleClick('identity-guess',{dataset:{}});assert(document.getElementById('modal-root').innerHTML.includes('정답🐟'));assert(document.getElementById('modal-root').innerHTML.includes('다른 회원'));assert(!document.getElementById('modal-root').innerHTML.includes('guess-peer'));assert(!document.getElementById('modal-root').innerHTML.includes('추리자'));`);
+ a(`liveHandleClick('identity-guess-pick',{dataset:{roomId:${JSON.stringify(room.id)},nick:'정답🐟'}});assert(document.getElementById('modal-root').innerHTML.includes('다시 선택'));assert(document.getElementById('modal-root').innerHTML.includes('도전 기회가 사용됩니다'));`);
+ a(`liveHandleClick('identity-guess-confirm',{dataset:{roomId:${JSON.stringify(room.id)},nick:'정답🐟'},disabled:false})`);
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));
+ a(`assert(document.getElementById('modal-root').innerHTML.includes('정답이에요!'));assert(document.getElementById('modal-root').innerHTML.includes('1개 획득'));assert(app.innerHTML.includes('data-action="identity-guess" disabled'));assert(app.innerHTML.includes('성공 ·'));assert.equal(currentChat(read(),getSession()).nicks['guess-peer'],'')`);
 });

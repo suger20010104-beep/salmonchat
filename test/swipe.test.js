@@ -116,7 +116,7 @@ test('maximum mutual pairing avoids greedy loss; no-vote rounds skip reward and 
  }finally{Date.now=old}
 });
 
-test('Friday event requires Saturday answers and only pairs matching answers, then stops',async()=>{
+test('Friday event requires Saturday answers to vote and prioritizes same answers, then stops',async()=>{
  const old=Date.now,friday=anchor+24*E.H,midnight=friday+3*E.H,close=friday+12*E.H;
  try{
   const d=fixture(['a','b','c','d','e']);Date.now=()=>friday-1;
@@ -303,5 +303,99 @@ test('actual mid-event signup is admitted on approval; old snapshot cannot hide 
   Date.now=()=>end;maintain(d);
   assert(d.rooms.some(r=>r.kind==='swipe'&&r.pair.includes('a')&&r.pair.includes(id)));
   assert.equal(d.swipeRound.participants,3);
+ }finally{Date.now=old}
+});
+
+test('28 joined voters including 16 T and 12 B all receive 14 event matches with zero likes, relaxing only the two remaining pairs',async()=>{
+ const old=Date.now;try{
+  const ids=Array.from({length:28},(_,i)=>'member'+i),d=fixture(ids);
+  d.users.forEach((u,i)=>u.position=i<16?'T':'B');
+  d.swipeStart=anchor;Date.now=()=>anchor;maintain(d);
+  for(let i=0;i<ids.length;i++)await vote(d,ids[i],ids[(i+1)%ids.length],false);
+  let admin=project(d,'master').state.matchGroups.find(g=>g.type==='swipe').report;
+  assert.equal(admin.participantCount,28);assert.equal(admin.joinedCount,28);assert.equal(admin.participants.length,28);assert(admin.participants.every(p=>p.status==='waiting'));
+  assert(!('matchGroups' in project(d,ids[0]).state));assert(!JSON.stringify(admin).includes('token'));
+  Date.now=()=>end;maintain(d);
+  assert.equal(d.rooms.length,14);assert.equal(new Set(d.rooms.flatMap(r=>r.pair)).size,28);
+  assert.equal(d.swipeRound.stats.mutual,0);assert.equal(d.swipeRound.stats.oneway,0);assert.equal(d.swipeRound.stats.random,14);assert.equal(d.swipeRound.stats.relaxed,2);
+  assert(d.rooms.every(r=>r.matchMode==='swipe-fallback'&&r.swipeDeadline===end+12*E.H));
+  const persisted=normalizeState(decodeState(encodeState(d)));
+  admin=project(persisted,'master').state.matchGroups.find(g=>g.type==='swipe').report;
+  assert.equal(admin.participants.length,28);assert.equal(admin.matchedCount,28);assert(admin.participants.every(p=>p.matched&&p.status==='matched'));assert.equal(admin.stats.relaxed,2);
+  assert(!('votes' in admin));assert(!('cards' in admin));assert.equal(d.giftLogs.length,0);
+ }finally{Date.now=old}
+});
+
+test('Saturday fallback pairs the remaining voters across different answers without an incorrect same-answer note',async()=>{
+ const old=Date.now,friday=anchor+24*E.H;try{
+  const d=fixture(['a','b','c','d']);d.swipeStart=friday;Date.now=()=>friday-1;
+  await command(d,'master','question',{text:'질문',options:['A','B','C']});
+  Date.now=()=>friday;maintain(d);
+  for(const [id,choice] of [['a',0],['b',0],['c',1],['d',2]])await command(d,id,'answer',{question:d.saturdayQuestion.id,date:E.nextSaturdayDate(d),choice});
+  await vote(d,'a','b');await vote(d,'b','a');await vote(d,'c','a',false);await vote(d,'d','a',false);
+  Date.now=()=>friday+12*E.H;maintain(d);
+  assert.equal(d.rooms.length,2);assert.deepEqual(d.rooms.find(r=>r.kind==='swipe').pair.sort(),['a','b']);
+  const fallback=d.rooms.find(r=>r.matchMode==='swipe-fallback');assert.deepEqual(fallback.pair.sort(),['c','d']);assert.equal(fallback.saturday,undefined);
+  assert(!fallback.messages.some(m=>m.text.includes('같은 답변')));assert.equal(d.swipeRound.stats.relaxed,1);
+ }finally{Date.now=old}
+});
+
+test('fallback augments preference pairs when necessary to avoid an existing active pair and maximize total matches',async()=>{
+ const old=Date.now;try{
+  const d=fixture(['a','b','c','d']);d.swipeStart=anchor;Date.now=()=>anchor;maintain(d);
+  const prior=E.createRoom(d,'c','d','random',anchor-8*E.H);prior.expires=end+E.H;
+  await vote(d,'a','b');await vote(d,'b','a');await vote(d,'c','a',false);await vote(d,'d','a',false);
+  Date.now=()=>end;maintain(d);
+  const rooms=d.rooms.filter(r=>r!==prior);assert.equal(rooms.length,2);assert.equal(new Set(rooms.flatMap(r=>r.pair)).size,4);
+  assert(!rooms.some(r=>r.pair.includes('c')&&r.pair.includes('d')));
+ }finally{Date.now=old}
+});
+
+test('master match result dates and deletion hide records only, preserve active chats and keep full participation history across events',async()=>{
+ const old=Date.now;try{
+  let d=fixture(['a','b','c','d']);d.swipeStart=anchor;Date.now=()=>anchor;maintain(d);
+  await vote(d,'a','b');await vote(d,'b','a');await vote(d,'c','a',false);await vote(d,'d','a',false);
+  await command(d,'d','swipe-enrollment',{start:anchor,joined:false});
+  let group=project(d,'master').state.matchGroups.find(g=>g.type==='swipe');
+  assert(group.report.participants.some(x=>x.id==='d'&&x.status==='cancelled'));
+  await assert.rejects(command(d,'master','match-result-delete',{groupKey:group.key}),/진행 중/);
+  Date.now=()=>end;maintain(d);
+  const eventRoom=d.rooms.find(r=>r.swipeDeadline);assert(eventRoom);
+  const friday=E.createRoom(d,'a','c','random',end-7*E.H),saturday=E.createRoom(d,'b','c','random',end+15*E.H),sunday=E.createRoom(d,'a','d','random',end+39*E.H);
+  let view=project(d,'master').state;assert.deepEqual(new Set(view.matchGroups.map(g=>g.type)),new Set(['swipe','fri','sat','sun']));
+  group=view.matchGroups.find(g=>g.type==='swipe');
+  assert.equal(group.report.participantCount,4);assert.equal(group.report.joinedCount,3);assert.equal(group.report.matchedCount,2);
+  assert(group.report.participants.some(x=>x.status==='unmatched'));assert(group.report.participants.some(x=>x.status==='cancelled'));
+  await assert.rejects(command(d,'a','match-result-delete',{roomId:friday.id}));
+  const roomsCount=d.rooms.length;
+  await command(d,'master','match-result-delete',{roomId:friday.id});
+  assert.equal(d.rooms.length,roomsCount);assert(!friday.ended);assert(project(d,'a').state.rooms.some(r=>r.id===friday.id));
+  view=project(d,'master').state;assert(!view.rooms.some(r=>r.id===friday.id));assert.equal(view.activeMatchCount,roomsCount);
+  assert(!view.matchGroups.some(g=>g.type==='fri'));
+  Date.now=()=>anchor+72*E.H;maintain(d);await command(d,'master','swipe-schedule',{date:'2027-01-11'});
+  Date.now=()=>kst('2027-01-11T21:00:00');maintain(d);
+  d=normalizeState(decodeState(encodeState(d)));
+  view=project(d,'master').state;assert.equal(view.matchGroups.filter(g=>g.type==='swipe').length,2);
+  assert.equal(view.matchGroups.find(g=>g.key===group.key).report.participants.length,4);
+  await command(d,'master','match-result-delete',{groupKey:group.key});view=project(d,'master').state;
+  assert(!view.matchGroups.some(g=>g.key===group.key));assert(!view.rooms.some(r=>r.id===eventRoom.id));assert(d.rooms.some(r=>r.id===eventRoom.id));
+  assert(!d.swipeHistory[anchor]);d=normalizeState(decodeState(encodeState(d)));maintain(d);
+  assert(!project(d,'master').state.matchGroups.some(g=>g.key===group.key));assert(!project(d,'master').state.rooms.some(r=>r.id===friday.id));
+  assert(project(d,'master').state.matchGroups.some(g=>g.type==='sat'));assert(project(d,'master').state.matchGroups.some(g=>g.type==='sun'));
+ }finally{Date.now=old}
+});
+
+test('legacy settled event reports known matched names and count without inventing missing participant identities',async()=>{
+ const old=Date.now;try{
+  const d=fixture(['a','b','c','d']);d.swipeStart=anchor;Date.now=()=>end;
+  const r=E.createRoom(d,'a','b','swipe',end);r.swipeDeadline=end+12*E.H;r.matchSlot=anchor+3*E.H;
+  d.swipeRound={start:anchor,end,settledAt:end,participants:4,paired:['a','b'],winner:null,gift:null,likes:0,stats:{mutual:1,oneway:0,random:0}};
+  maintain(d);
+  const report=project(d,'master').state.matchGroups.find(g=>g.type==='swipe').report;
+  assert.equal(report.complete,false);assert.equal(report.participantCount,4);assert.equal(report.participants.length,2);assert.equal(report.joinedCount,null);
+  assert(!report.participants.some(p=>p.id==='c'||p.id==='d'));
+  await command(d,'master','match-result-delete',{groupKey:'swipe:'+anchor});
+  maintain(d);assert(!project(d,'master').state.matchGroups.length);assert.equal(d.rooms.length,1);
+  assert.equal(project(d,'a').state.swipe.result.matched,true);
  }finally{Date.now=old}
 });

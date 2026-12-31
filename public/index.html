@@ -204,6 +204,12 @@ input,textarea,select{min-width:0;max-width:100%}
 .chat-room-choice-info strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chat-room-choice-info small{font-size:11px;color:var(--muted)}
 .chat-room-list{display:grid;gap:7px;max-height:55dvh;overflow:auto;overscroll-behavior:contain}
+.identity-guess-list{margin-top:12px}
+.identity-guess-list .chat-room-choice{min-height:46px;color:var(--ink);padding:10px 12px}
+.identity-guess-list .chat-room-choice-info strong{white-space:normal;overflow-wrap:anywhere}
+.identity-guess-list .chat-room-choice .icon{flex:none;color:var(--accent)}
+.identity-guess-selection{margin:12px 0;padding:18px 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);color:var(--ink);font-size:18px;font-weight:750;text-align:center;overflow-wrap:anywhere}
+
 @media(max-width:900px), (pointer:coarse) and (max-width:1400px){
  html:has(.chat-shell),body:has(.chat-shell){height:var(--chat-viewport-height,100dvh);min-height:0;overflow:hidden}
  .chat-shell{height:var(--chat-viewport-height,100dvh);display:flex;flex-direction:column}
@@ -476,7 +482,28 @@ html:has(.number-game),body:has(.number-game){overscroll-behavior:none}
  .number-board-wrap{width:min(100%,400px,max(180px,calc(100dvh - 320px)))}
 }
 
+
+.msg-time{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.msg-edited{font-size:10px}
+.msg-edit{font:inherit;font-size:11px;font-weight:600;background:transparent;border:0;color:var(--personal-accent-text,var(--accent));padding:0 4px;min-height:24px;min-width:28px;cursor:pointer;white-space:nowrap;touch-action:manipulation}
+.msg-edit:hover{text-decoration:underline}.msg-edit:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:4px}.msg-edit[hidden]{display:none!important}
+
+.match-results-tabs{display:flex;flex-wrap:wrap;gap:7px;margin:0 0 18px}
+.match-result-groups{display:grid;gap:16px}.match-result-group{min-width:0}.match-result-heading{gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.match-result-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.match-result-metrics>div{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:5px;min-width:0}
+.match-result-metrics span{font-size:11px;color:var(--muted)}.match-result-metrics strong{font-size:clamp(14px,2vw,20px);overflow-wrap:anywhere}
+.match-participants{margin:12px 0 16px;border:1px solid var(--line);border-radius:12px;padding:12px}
+.match-participants summary{cursor:pointer;font-weight:700;color:var(--ink);font-size:14px}
+.match-participant-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px;margin-top:10px}
+.match-participant{display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid var(--line);padding:10px;border-radius:10px;min-width:0}
+.match-participant>div,.match-result-person{min-width:0;overflow-wrap:anywhere}.match-participant small,.match-result-person small{display:block;color:var(--muted);font-size:11px;margin-top:4px}
+.match-result-list{display:grid;gap:8px}.match-result-row{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto;align-items:center;gap:10px;padding:12px;border-radius:12px;background:var(--panel2);border:1px solid var(--line)}
+.match-result-pair{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px}
+.match-result-connector{color:var(--accent);display:flex}.match-result-connector svg{width:16px;height:16px}
+.match-result-meta{display:grid;gap:4px;font-size:11px;color:var(--muted);overflow-wrap:anywhere}.match-result-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap}
+@media(max-width:650px){.match-result-row{grid-template-columns:minmax(0,1fr) auto}.match-result-pair{grid-column:1/-1}.match-result-meta{grid-column:1}.match-result-actions{grid-column:2}.match-results-tabs .btn{flex:1 1 42%;font-size:12px}.match-result-group{padding:12px}.match-result-metrics>div{padding:8px}.match-participant-list{grid-template-columns:1fr}}
 </style></head>
 <body><div id="app"></div><div id="modal-root"></div><div class="toast" id="toast" role="status"></div>
 <div id="live-connection" hidden style="position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:8px;text-align:center;background:#7c304e;color:white;font-size:13px">서버에 연결할 수 없어요. 다시 연결하는 중입니다.</div>
-<script src="/app.js?v=swipe-midjoin-2" defer></script></body></html>
+<script src="/app.js?v=identity-guess-1" defer></script></body></html>

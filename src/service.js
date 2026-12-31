@@ -6,14 +6,33 @@ const randomToken=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const equal=(a,b)=>{if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0};
 export async function hashPassword(p,salt=randomToken()){const key=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveBits']);let hash=hex(await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256));return {passwordSalt:salt,passwordHash:hash}}
 export function freshState(){return {...E.initial(),users:[],sessions:{},loginLimits:{},solos:{},pvp:{queue:[],matches:[]},revision:0}}
-export function normalizeState(d){d.sessions??={};d.queueSlot??=null;d.queueBatchPending??=false;d.dailyUsage??={};d.boardPosts??=[];d.swipeStart??=null;d.swipeRound??=null;d.loginLimits??={};d.solos??={};d.coinPrices??={};if((d.coinPriceDefaultsVersion??0)<2){if(!Object.hasOwn(d.coinPrices,'gamepass'))d.coinPrices.gamepass=E.DEFAULT_COIN_PRICES.gamepass;d.coinPriceDefaultsVersion=2;d.revision=(d.revision??0)+1}d.pvp??={queue:[],matches:[]};d.revision??=0;d.dayMode='real';d.clockOffset=0;return d}
+export function normalizeState(d){d.sessions??={};d.queueSlot??=null;d.queueBatchPending??=false;d.dailyUsage??={};d.boardPosts??=[];d.swipeStart??=null;d.swipeRound??=null;d.swipeHistory??={};d.matchLogDeleted??={};d.swipeReportDeleted??={};d.loginLimits??={};d.solos??={};d.coinPrices??={};if((d.coinPriceDefaultsVersion??0)<2){if(!Object.hasOwn(d.coinPrices,'gamepass'))d.coinPrices.gamepass=E.DEFAULT_COIN_PRICES.gamepass;d.coinPriceDefaultsVersion=2;d.revision=(d.revision??0)+1}d.pvp??={queue:[],matches:[]};d.revision??=0;d.dayMode='real';d.clockOffset=0;return d}
 export class ApiError extends Error{constructor(message,status=400){super(message);this.status=status}}
 const fail=(msg,status=400)=>{throw new ApiError(msg,status)}, check=(ok,msg='현재 실행할 수 없어요.',status=400)=>{if(!ok)fail(msg,status)};
 const text=(v,max,min=1)=>{check(typeof v==='string','입력값을 확인해 주세요.');let s=v.trim();check(s.length>=min&&s.length<=max,'입력 길이를 확인해 주세요.');return s};
 const password=v=>{check(typeof v==='string'&&v.length>=4&&v.length<=80,'비밀번호는 4~80자로 설정해 주세요.');return v};
 const integer=(v,lo,hi)=>{check(Number.isSafeInteger(v)&&v>=lo&&v<=hi,'숫자 입력을 확인해 주세요.');return v};
+const MESSAGE_EDIT_WINDOW=5*60*1000;
+const chatMessageId=(m,i)=>typeof m.id==='string'&&m.id?m.id:'legacy:'+i;
 const publicUser=u=>{if(!u)return null;let {passwordHash,passwordSalt,...rest}=u;return rest};
-const safeRoom=(r,id,admin=false)=>{let out=structuredClone(r);delete out.peerProfile;if(admin){out.messages=[];if(out.saturday)delete out.saturday.choice;return out}let peer=E.opposite(r,id);out.nicks={[id]:r.nicks[id]||'',[peer]:E.hasIdentityAccess(r,id)?r.nicks[peer]||'':''};return out};
+const safeRoom=(r,id,admin=false)=>{let out=structuredClone(r);delete out.peerProfile;delete out.identityGuesses;delete out.identityGuess;delete out.canGuessIdentity;if(admin){out.messages=[];if(out.saturday)delete out.saturday.choice;return out}out.messages.forEach((m,i)=>{if(!m.system&&m.from)m.id=chatMessageId(m,i)});let peer=E.opposite(r,id);out.nicks={[id]:r.nicks[id]||'',[peer]:E.hasIdentityAccess(r,id)?r.nicks[peer]||'':''};return out};
+function canGuessIdentity(d,r,id,t=Date.now()){
+ return !!(r&&!r.ended&&!r.purged&&t<r.expires&&r.pair.includes(id)&&!r.identityGuesses?.[id]&&!E.hasIdentityAccess(r,id)&&E.user(d,id)?.status==='approved'&&E.user(d,E.opposite(r,id))?.status==='approved'&&!E.user(d,E.opposite(r,id))?.demoBot);
+}
+// Only the list of original nickname strings is shown, never candidate IDs or aliases.
+function identityGuessCandidates(d,id){
+ return E.approvedOthers(d,id).map(u=>u.nick).sort((a,b)=>a.localeCompare(b,'ko'));
+}
+function settleIdentityGuess(d,r,id,nick){
+ const t=Date.now();
+ check(canGuessIdentity(d,r,id,t),'이미 도전했거나 정체가 확인되었거나 종료된 대화예요.',409);
+ check(typeof nick==='string'&&identityGuessCandidates(d,id).includes(nick),'현재 승인된 회원의 닉네임을 선택해 주세요.',400);
+ const peer=E.user(d,E.opposite(r,id)),correct=nick===peer.nick,types=Object.keys(E.GIFT_TYPES),reward=correct?types[crypto.getRandomValues(new Uint32Array(1))[0]%types.length]:null;
+ // The room, result and gift update are committed together by the authoritative store.
+ (r.identityGuesses??={})[id]={nick,correct,reward,time:t};
+ if(reward)E.giftChange(d,id,reward,1,'정체 맞추기 보상',t);
+ return {message:correct?'정답! '+E.GIFT_TYPES[reward].name+' 1개를 획득했어요.':'아쉬워요! 정답이 아니에요. 이 대화의 도전은 종료됐어요.'};
+}
 export function authenticate(d,tokenHash){let s=tokenHash&&d.sessions[tokenHash];return s&&s.expires>Date.now()&&(s.id==='master'||E.user(d,s.id))?s.id:null}
 function revoke(d,id){for(let [k,v] of Object.entries(d.sessions))if(v.id===id)delete d.sessions[k]}
 async function createSession(d,id){let token=randomToken();d.sessions[await digest(token)]={id,expires:Date.now()+SESSION_AGE};return token}
@@ -43,7 +62,7 @@ function soloAction(d,id,v){let s=d.solos[id];check(s&&s.game===v.game&&s.g.roun
  else if(s.game==='sudoku'){check(E.applySudokuAction(g,v.action,integer(v.index,0,80),integer(v.value,0,9)),'입력할 수 없는 칸이에요.');if(g.won)settleSolo(d,id,s,'스도쿠를 완성했어요!')}
  s.updated=Date.now();return {}
 }
-export function maintain(d,id=null,t=Date.now()){let changed=E.clean(d,t);changed=E.processMatching(d,t)||changed;for(let [k,s] of Object.entries(d.sessions))if(s.expires<=t){delete d.sessions[k];changed=true}for(let [k,v] of Object.entries(d.loginLimits))if(t-v.start>10*60*1000){delete d.loginLimits[k];changed=true}
+export function maintain(d,id=null,t=Date.now()){let changed=archiveLegacySwipe(d);changed=E.clean(d,t)||changed;changed=E.processMatching(d,t)||changed;for(let [k,s] of Object.entries(d.sessions))if(s.expires<=t){delete d.sessions[k];changed=true}for(let [k,v] of Object.entries(d.loginLimits))if(t-v.start>10*60*1000){delete d.loginLimits[k];changed=true}
  if(id&&id!=='master'){if(d.solos[id])changed=advanceSolo(d,id,d.solos[id],t)||changed;changed=E.pvpTouch(d.pvp,d,id,t)||changed}
  for(let m of d.pvp.matches){if(m.status==='playing'&&m.players.every(p=>t-m.seen[p]>=E.PVP_TIMEOUT)){E.pvpFinish(m,null,'양측 접속 종료',t);changed=true}if(m.status==='finished'&&!m.settled)changed=E.pvpSettle(d,m)||changed}
  return changed}
@@ -71,9 +90,60 @@ function projectPvpMatch(d,m,id){
  }else if(c.omok)c.omok.ownerId=ref(c.omok.ownerId);
  return c
 }
+function swipeRoomStart(room){
+ if(Number.isFinite(room.swipeEventStart))return room.swipeEventStart;
+ if(Number.isFinite(room.swipeDeadline))return room.swipeDeadline-24*E.H;
+ if(['swipe','swipe-oneway'].includes(room.kind)||room.matchMode==='swipe-fallback')return E.roomMatchSlot(room)-3*E.H;
+ return null
+}
+function resultGroup(room){
+ const start=swipeRoomStart(room);
+ if(start!==null)return {key:'swipe:'+start,type:'swipe',date:E.kstDate(start),start};
+ const slot=E.roomMatchSlot(room),day=E.dayIdx(slot),type=day===5?'fri':day===6?'sat':day===0?'sun':'other',date=E.kstDate(slot);
+ return {key:type+':'+date,type,date,start:slot}
+}
+function participantRow(d,id,joined,matched,status,room=null){
+ const u=E.user(d,id);
+ return {id,nick:u?.nick||room?.nicks?.[id]||'탈퇴 회원',alias:u?.alias||room?.aliases?.[id]||'',position:u?.position||'',joined,matched,status};
+}
+function archiveLegacySwipe(d){
+ const r=d.swipeRound;
+ if(!r||r.settledAt==null||d.swipeHistory?.[r.start]||d.swipeReportDeleted?.[r.start])return false;
+ d.swipeHistory??={};
+ const paired=[...new Set(r.paired||[])],rooms=d.rooms.filter(room=>swipeRoomStart(room)===r.start);
+ d.swipeHistory[r.start]={start:r.start,end:r.end,settledAt:r.settledAt,participantCount:r.participants??paired.length,joinedCount:null,matchedCount:paired.length,participants:paired.map(id=>participantRow(d,id,true,true,'matched',rooms.find(x=>x.pair.includes(id)))),stats:r.stats||{},complete:false};
+ return true
+}
+function adminMatchGroups(d){
+ const groups=new Map(),add=x=>{if(!groups.has(x.key))groups.set(x.key,{...x,roomIds:[],report:null});return groups.get(x.key)};
+ for(const room of d.rooms){
+  if(d.matchLogDeleted?.[room.id])continue;
+  const g=resultGroup(room);
+  if(g.type==='swipe'&&d.swipeReportDeleted?.[g.start])continue;
+  add(g).roomIds.push(room.id)
+ }
+ for(const h of Object.values(d.swipeHistory||{})){
+  if(d.swipeReportDeleted?.[h.start])continue;
+  add({key:'swipe:'+h.start,type:'swipe',date:E.kstDate(h.start),start:h.start}).report=structuredClone(h)
+ }
+ const r=d.swipeRound;
+ if(r?.settledAt===null){
+  const joined=new Set(r.joined||[]),participants=Object.keys(r.votes||{}).map(id=>participantRow(d,id,joined.has(id),false,!joined.has(id)?'cancelled':E.user(d,id)?.status!=='approved'?'ineligible':E.pendingPriority(d,id)?'priority':'waiting'));
+  add({key:'swipe:'+r.start,type:'swipe',date:E.kstDate(r.start),start:r.start}).report={start:r.start,end:r.end,settledAt:null,participantCount:participants.length,joinedCount:participants.filter(x=>x.joined).length,matchedCount:0,participants,complete:true,stats:{}}
+ }else if(r?.settledAt!=null&&!d.swipeReportDeleted?.[r.start]&&!d.swipeHistory?.[r.start]){
+  const participants=[...new Set(r.paired||[])].map(id=>participantRow(d,id,true,true,'matched',d.rooms.find(room=>swipeRoomStart(room)===r.start&&room.pair.includes(id))));
+  add({key:'swipe:'+r.start,type:'swipe',date:E.kstDate(r.start),start:r.start}).report={start:r.start,end:r.end,settledAt:r.settledAt,participantCount:r.participants??participants.length,joinedCount:null,matchedCount:participants.length,participants,complete:false,stats:r.stats||{}}
+ }
+ // Older events whose summary was replaced: only matched users can be recovered.
+ for(const g of groups.values())if(g.type==='swipe'&&!g.report){
+  const rooms=d.rooms.filter(room=>swipeRoomStart(room)===g.start),ids=[...new Set(rooms.flatMap(room=>room.pair))];
+  g.report={start:g.start,end:g.start+12*E.H,settledAt:g.start+12*E.H,participantCount:null,joinedCount:null,matchedCount:ids.length,participants:ids.map(id=>participantRow(d,id,true,true,'matched',rooms.find(room=>room.pair.includes(id)))),complete:false,stats:{}}
+ }
+ return [...groups.values()].sort((a,b)=>b.start-a.start)
+}
 export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0,users:[],rooms:[],boardPosts:[],queue:[],queueSlot:null,dailyUsage:{},weeklyPurchases:{},saves:{},gifts:{},giftLogs:[],priorityRequests:[],saturdayQuestion:id?d.saturdayQuestion:null,saturdayAnswers:{},coins:{},coinPrices:d.coinPrices,coinPriceDefaultsVersion:d.coinPriceDefaultsVersion,coinLogs:[],miniGameResults:[]};let pvp={queue:[],matches:[]},solo=null;
  base.boardPosts=boardProjection(d,id);base.swipe=E.swipeProjection(d,id);
- if(id==='master'){Object.assign(base,{users:d.users.map(publicUser),rooms:d.rooms.map(r=>safeRoom(r,id,true)),queue:d.queue,queueSlot:d.queueSlot,gifts:d.gifts,giftLogs:d.giftLogs.slice(0,200),priorityRequests:d.priorityRequests,saturdayAnswers:d.saturdayAnswers,coins:d.coins,coinLogs:d.coinLogs.slice(0,100)})}
+ if(id==='master'){Object.assign(base,{users:d.users.map(publicUser),rooms:d.rooms.filter(r=>!d.matchLogDeleted?.[r.id]&&!d.swipeReportDeleted?.[swipeRoomStart(r)]).map(r=>safeRoom(r,id,true)),activeMatchCount:d.rooms.filter(r=>!r.ended).length,matchGroups:adminMatchGroups(d),queue:d.queue,queueSlot:d.queueSlot,gifts:d.gifts,giftLogs:d.giftLogs.slice(0,200),priorityRequests:d.priorityRequests,saturdayAnswers:d.saturdayAnswers,coins:d.coins,coinLogs:d.coinLogs.slice(0,100)})}
  else if(id){let u=E.user(d,id);if(u){base.users.push(publicUser(u));const canPick=E.canUseDesignated(d,u);
  for(const other of d.users){if(other.id===id||other.status!=='approved'||!canPick)continue;base.users.push({id:other.id,nick:other.alias,alias:other.alias,status:'approved',busy:!!E.active(d,other.id),priorityPending:!!E.pendingPriority(d,other.id),...(canPick?{relationship:other.relationship,position:other.position,appeal:other.appeal}:{})})}
  // Only the corresponding, approved, active chat participant receives the
@@ -83,9 +153,12 @@ export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0
   const out=safeRoom(r,id),peer=E.user(d,E.opposite(r,id));
   if(!r.ended&&t<r.expires&&u.status==='approved'&&peer?.status==='approved'){
    out.peerProfile=Object.fromEntries(['relationship','position','appeal'].map(key=>[key,typeof peer[key]==='string'?peer[key]:'']));
+   out.canGuessIdentity=canGuessIdentity(d,r,id,t);
+   if(r.identityGuesses?.[id])out.identityGuess=structuredClone(r.identityGuesses[id]);
   }
   return out
  });
+ if(base.rooms.some(r=>r.canGuessIdentity))base.identityGuessCandidates=identityGuessCandidates(d,id);
  base.queue=d.queue.includes(id)?[id]:[];base.queueSlot=base.queue.length?d.queueSlot:null;base.dailyUsage={[id]:E.dailyUsage(d,id)};base.weeklyPurchases={[id]:E.weeklyPurchases(d,id)};base.saves={[id]:(d.saves[id]||[]).map(r=>safeRoom(r,id))};base.gifts={[id]:d.gifts[id]||{}};base.giftLogs=d.giftLogs.filter(x=>x.userId===id).slice(0,100);base.priorityRequests=d.priorityRequests.filter(x=>x.userId===id);base.coins={[id]:E.coinBalance(d,id)};base.coinLogs=d.coinLogs.filter(x=>x.userId===id).slice(0,100);base.miniGameResults=d.miniGameResults.filter(x=>x.userId===id).slice(-50);
  let key=E.saturdayKey(d);if(key){let answers=d.saturdayAnswers[key]||{},own=answers[id];base.saturdayAnswers[key]={};if(own)base.saturdayAnswers[key][id]=own;if(canPick&&own)for(let x of base.users)if(answers[x.id]?.choice===own.choice)base.saturdayAnswers[key][x.id]={choice:own.choice}}
  pvp.queue=d.pvp.queue.filter(x=>x.id===id);pvp.matches=d.pvp.matches.filter(m=>m.players.includes(id)).slice(-10).map(m=>projectPvpMatch(d,m,id));
@@ -104,6 +177,19 @@ export async function command(d,id,cmd,v={}){
  if(cmd==='profile'){check(u,'회원만 수정할 수 있어요.');Object.assign(u,cleanBio(v));E.ensureSwipeRound(d,Date.now());return {message:'자기소개서를 저장했어요.'}}
  if(cmd==='password'){let target=master?E.user(d,v.id):u;check(target,'회원을 찾을 수 없어요.');if(!master){let p=await hashPassword(typeof v.old==='string'?v.old.slice(0,80):'',target.passwordSalt);check(equal(p.passwordHash,target.passwordHash),'기존 비밀번호가 올바르지 않아요.')}Object.assign(target,await hashPassword(password(v.password)));if(master)revoke(d,target.id);return {message:'비밀번호를 변경했어요.'}}
  if(master){
+  if(cmd==='match-result-delete'){
+   d.matchLogDeleted??={};d.swipeReportDeleted??={};d.swipeHistory??={};
+   if(typeof v.roomId==='string'){
+    check(d.rooms.some(r=>r.id===v.roomId&&!d.matchLogDeleted[r.id]&&!d.swipeReportDeleted[swipeRoomStart(r)]),'이미 삭제되었거나 존재하지 않는 기록이에요.',404);
+    d.matchLogDeleted[v.roomId]=true;
+   }else{
+    const g=adminMatchGroups(d).find(x=>x.key===v.groupKey);
+    check(g,'삭제할 기록이 없어요.',404);check(g.type!=='swipe'||g.report?.settledAt!=null,'진행 중인 이벤트의 명단은 정산 후 삭제할 수 있어요.',409);
+    for(const id of g.roomIds)d.matchLogDeleted[id]=true;
+    if(g.type==='swipe'){d.swipeReportDeleted[g.start]=true;delete d.swipeHistory[g.start]}
+   }
+   return {message:'매칭 결과 기록을 삭제했어요. 실제 대화방은 유지됩니다.'};
+  }
   if(cmd==='swipe-schedule'){
    const t=Date.now(),start=E.swipeDateStart(v.date);
    check(start!==null&&start>t,'아직 21시가 지나지 않은 날짜를 선택해 주세요. (한국시간)');
@@ -119,7 +205,7 @@ export async function command(d,id,cmd,v={}){
  }
  if(cmd==='priority-cancel'){let q=d.priorityRequests.find(x=>x.id===v.id&&x.status==='pending');check(q&&(master||q.userId===id),'요청을 취소할 수 없어요.');q.status='cancelled';q.resolvedAt=Date.now();if(E.user(d,q.userId))E.giftChange(d,q.userId,'priority',1,'반환');return {message:'우선 매칭권을 반환했어요.'}}
  check(!master&&u?.status==='approved','승인된 회원만 이용할 수 있어요.',403);
- if(['message','identity-request','identity-accept','identity-decline','extend-request','extend-accept','extend-decline','leave'].includes(cmd)){r=E.activeRooms(d,id).find(room=>room.id===v.roomId);check(r&&Date.now()<r.expires,'해당 대화가 종료되었거나 접근할 수 없어요. 대화방을 다시 확인해 주세요.',409)}
+ if(['message','message-edit','identity-request','identity-guess','identity-accept','identity-decline','extend-request','extend-accept','extend-decline','leave'].includes(cmd)){r=E.activeRooms(d,id).find(room=>room.id===v.roomId);check(r&&Date.now()<r.expires,'해당 대화가 종료되었거나 접근할 수 없어요. 대화방을 다시 확인해 주세요.',409)}
  switch(cmd){
  case 'swipe-vote':{
   const t=Date.now();
@@ -167,7 +253,18 @@ export async function command(d,id,cmd,v={}){
   if(E.activeInSlot(d,id,w.slot))return {goto:'chat',message:'같은 답을 고른 상대와 연결됐어요.'};
   return {message:'답변 제출 및 자동 매칭 신청이 완료됐어요. 같은 답을 고른 상대를 기다리고 있어요.'}
  }
- case 'message':{check(r&&!r.ended&&Date.now()<r.expires,'대화가 종료됐어요.');let msg=text(v.message,1000);check(r.messages.length<10000,'이 대화의 저장 한도에 도달했어요.');let prev=r.messages.findLast(x=>x.from===id);check(!prev||Date.now()-prev.time>=200,'메시지를 조금 천천히 보내 주세요.',429);r.messages.push({from:id,text:msg,time:Date.now()});return {}}
+ case 'message':{check(r&&!r.ended&&Date.now()<r.expires,'대화가 종료됐어요.');let msg=text(v.message,1000);check(r.messages.length<10000,'이 대화의 저장 한도에 도달했어요.');let prev=r.messages.findLast(x=>x.from===id);check(!prev||Date.now()-prev.time>=200,'메시지를 조금 천천히 보내 주세요.',429);r.messages.push({id:E.uid(),from:id,text:msg,time:Date.now()});return {}}
+ case 'message-edit':{
+  const t=Date.now();
+  check(typeof v.messageId==='string'&&v.messageId.length<=80,'수정할 메시지를 확인해 주세요.');
+  const i=r.messages.findIndex((m,i)=>!m.system&&m.from===id&&chatMessageId(m,i)===v.messageId),m=r.messages[i];
+  check(m,'본인이 보낸 메시지만 수정할 수 있어요.',403);
+  check(!r.ended&&!r.purged&&t<r.expires&&Number.isFinite(m.time)&&t>=m.time&&t-m.time<MESSAGE_EDIT_WINDOW,'전송 후 5분이 지나면 메시지를 수정할 수 없어요.',409);
+  const msg=text(v.message,1000);
+  if(m.text!==msg){m.id=chatMessageId(m,i);m.text=msg;m.editedAt=t}
+  return {message:'메시지를 수정했어요.'}
+ }
+ case 'identity-guess':return settleIdentityGuess(d,r,id,v.nick);
  case 'identity-request':check(E.requestIdentity(d,r,id),'정체 확인 요청을 할 수 없어요.');return {message:'정체 확인 요청을 보냈어요.'};
  case 'identity-accept':check(E.acceptReveal(d,r,id),'받은 요청이 없어요.');return {message:'정체 확인에 동의했어요.'};
  case 'identity-decline':check(E.declineIdentity(d,r,id),'받은 요청이 없어요.');return {message:'정체 확인 요청을 거절했어요.'};

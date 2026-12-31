@@ -35,8 +35,8 @@ const maxPositionPairs=(n,t,b)=>Math.max(0,Math.min(Math.floor(n/2),n-Math.max(t
 // General maximum matching for the rare case where two candidates are
 // already in an active room together. The position-only shortcut below
 // remains in use for ordinary pools. Edmonds' blossom search handles cycles.
-function graphMatching(graph){
- const n=graph.length,match=new Int32Array(n).fill(-1),parent=new Int32Array(n),base=new Int32Array(n),used=new Uint8Array(n),flower=new Uint8Array(n);
+function graphMatching(graph,seed=null){
+ const n=graph.length,match=seed?Int32Array.from(seed):new Int32Array(n).fill(-1),parent=new Int32Array(n),base=new Int32Array(n),used=new Uint8Array(n),flower=new Uint8Array(n);
  function ancestor(a,b){const seen=new Uint8Array(n);while(true){a=base[a];seen[a]=1;if(match[a]<0)break;a=parent[match[a]]}while(true){b=base[b];if(seen[b])return b;b=parent[match[b]]}}
  function mark(v,b,child){while(base[v]!==b){flower[base[v]]=flower[base[match[v]]]=1;parent[v]=child;child=match[v];v=parent[match[v]]}}
  function augment(root){
@@ -207,6 +207,10 @@ function swipeNoticeAck(d,id,start,version,t=Date.now()){
  r.noticeSeen[id]=Math.max(r.noticeSeen[id]??r.cards.length,version);
  return true
 }
+function swipeParticipant(d,id,joined,paired,eligible,t,deadline){
+ const u=user(d,id),status=paired?'matched':!joined?'cancelled':!eligible?'ineligible':pendingPriority(d,id)?'priority':t>=deadline?'deadline':'unmatched';
+ return {id,nick:u?.nick||'탈퇴 회원',alias:u?.alias||'',position:normalizePosition(u?.position),joined,matched:paired,status}
+}
 function settleSwipeRound(d,t){
  const changed=upgradeSwipeRound(d),r=d.swipeRound;
  if(!r||r.settledAt!==null||t<r.end)return changed;
@@ -218,30 +222,47 @@ function settleSwipeRound(d,t){
  const pick=arr=>arr.length?arr[Math.floor(Math.random()*arr.length)]:null;
  const winner=pick(leaders),gift=winner?pick(Object.keys(GIFT_TYPES)):null;
  if(winner)giftChange(d,winner,gift,1,'스와이핑 이벤트 보상',t);
- const paired=[],stats={mutual:0,oneway:0,random:0},deadline=r.end+SWIPE_CHAT_LENGTH;
+ const paired=[],stats={mutual:0,oneway:0,random:0,relaxed:0},deadline=r.end+SWIPE_CHAT_LENGTH;
+ const joined=new Set(r.joined||[]);
  if(t<deadline){
-  // One maximum matching per priority tier, preserving the same position,
-  // Saturday answer, and duplicate-active-pair restrictions in every tier.
-  let pool=[...new Set(r.joined||[])].filter(id=>voters.includes(id)&&!pendingPriority(d,id)&&saturdayEligible(d,id,r.end)).map(id=>({id,p:normalizePosition(user(d,id).position)}));
+  // Priority: compatible mutual -> compatible one-way -> compatible random
+  // -> unrestricted random. Only an existing active pair stays forbidden.
+  const pool=[...joined].filter(id=>voters.includes(id)&&!pendingPriority(d,id)).map(id=>({id,p:normalizePosition(user(d,id).position)}));
   for(let i=pool.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]]}
   pool.sort((a,b)=>Number(priorityPosition(b.p))-Number(priorityPosition(a.p)));
-  const liked=(a,b)=>r.votes[a]?.[index.get(b)]==='R';
-  const tiers=[['mutual',(a,b)=>liked(a,b)&&liked(b,a)],['oneway',(a,b)=>liked(a,b)||liked(b,a)],['random',()=>true]];
-  for(const [tier,accept] of tiers){
-   const blocked=activePairExclusions(d,pool);
-   const graph=pool.map((a,i)=>pool.flatMap((b,j)=>i!==j&&!blocked[i].has(j)&&compatiblePositions(a.p,b.p)&&sameSaturdayAnswer(d,a.id,b.id,r.end)&&accept(a.id,b.id)?[j]:[]));
+  const liked=(a,b)=>r.votes[a]?.[index.get(b)]==='R',blocked=activePairExclusions(d,pool);
+  const saturday=isSaturday(d,r.end),answers=pool.map(p=>saturday?satAnswer(d,p.id,r.end):null);
+  const compatible=(i,j)=>compatiblePositions(pool[i].p,pool[j].p)&&(!saturday||answers[i]!==null&&answers[i]===answers[j]);
+  const allowed=(i,j)=>i!==j&&!blocked[i].has(j);
+  // Precompute once rather than assessing profile and date rules on every sort comparison.
+  const tiers=pool.map((a,i)=>Uint8Array.from(pool.map((b,j)=>!compatible(i,j)?3:liked(a.id,b.id)&&liked(b.id,a.id)?0:liked(a.id,b.id)||liked(b.id,a.id)?1:2)));
+  const tier=(i,j)=>tiers[i][j];
+  let seed=Array(pool.length).fill(-1);
+  for(let level=0;level<4;level++){
+   const left=pool.map((_,i)=>i).filter(i=>seed[i]<0);
+   const graph=left.map(i=>left.flatMap((j,k)=>allowed(i,j)&&(level===3||tier(i,j)===level)?[k]:[]));
    const match=graphMatching(graph);
-   for(let i=0;i<match.length;i++)if(match[i]>i){
-    const a=pool[i].id,b=pool[match[i]].id,room=createRoom(d,a,b,tier==='mutual'?'swipe':tier==='oneway'?'swipe-oneway':'random',t);
-    room.matchMode=tier==='mutual'?'swipe':tier==='oneway'?'swipe-oneway':'swipe-fallback';
-    room.matchSlot=swipeSlot(r);room.swipeDeadline=deadline;room.expires=deadline;
-    if(tier!=='mutual')room.messages.push({system:true,text:tier==='oneway'?'스와이핑 이벤트에서 한쪽의 좋아요로 연결된 대화입니다.':'스와이핑 이벤트 랜덤 매칭으로 연결된 대화입니다.',time:t});
-    room.messages.push({system:true,text:'이벤트 대화는 한국시간 오후 9시까지 이용할 수 있으며 연장할 수 없어요.',time:t});
-    paired.push(a,b);stats[tier]++;
-   }
-   pool=pool.filter((_,i)=>match[i]<0);
+   for(let i=0;i<match.length;i++)if(match[i]>=0)seed[left[i]]=left[match[i]]
+  }
+  // Prefer compatible/liked edges even on repair paths. Augmenting the seed
+  // guarantees the largest possible number of distinct pairs; only change a
+  // preferred pair if necessary to connect more applicants.
+  const graph=pool.map((_,i)=>pool.flatMap((_,j)=>allowed(i,j)?[j]:[]).sort((a,b)=>tier(i,a)-tier(i,b)));
+  const match=graphMatching(graph,seed);
+  for(let i=0;i<match.length;i++)if(match[i]>i){
+   const j=match[i],a=pool[i].id,b=pool[j].id,level=tier(i,j),kind=level===0?'swipe':level===1?'swipe-oneway':'random';
+   const room=createRoom(d,a,b,kind,t);
+   room.matchMode=level===0?'swipe':level===1?'swipe-oneway':'swipe-fallback';
+   room.swipeEventStart=r.start;room.matchSlot=swipeSlot(r);room.swipeDeadline=deadline;room.expires=deadline;
+   if(level!==0)room.messages.push({system:true,text:level===1?'스와이핑 이벤트에서 한쪽의 좋아요로 연결된 대화입니다.':'스와이핑 이벤트 랜덤 매칭으로 연결된 대화입니다.',time:t});
+   room.messages.push({system:true,text:'이벤트 대화는 한국시간 오후 9시까지 이용할 수 있으며 연장할 수 없어요.',time:t});
+   paired.push(a,b);stats[level===0?'mutual':level===1?'oneway':'random']++;if(level===3)stats.relaxed++;
   }
  }
+ const matched=new Set(paired);
+ const participantRows=Object.keys(r.votes).map(id=>swipeParticipant(d,id,joined.has(id),matched.has(id),eligible.has(id),t,deadline));
+ d.swipeHistory??={};
+ d.swipeHistory[r.start]={start:r.start,end:r.end,settledAt:t,participantCount:participantRows.length,joinedCount:participantRows.filter(x=>x.joined).length,matchedCount:paired.length,participants:participantRows,stats,complete:true};
  d.swipeRound={start:r.start,end:r.end,settledAt:t,winner,gift,likes:max,participants:voters.length,paired,stats};
  return true
 }
@@ -249,7 +270,7 @@ function swipeProjection(d,id,t=Date.now()){
  const admin=id==='master',u=user(d,id);
  if(!admin&&!swipeEligible(u))return null;
  const s=swipeSchedule(d,t),r=d.swipeRound;
- const result=r?.settledAt!=null?{start:r.start,matched:r.paired.includes(id),reward:r.winner===id?r.gift:null,...(admin?{winner:r.winner?user(d,r.winner)?.nick||'탈퇴 회원':null,gift:r.gift,likes:r.likes,participants:r.participants,pairs:r.stats?.mutual??r.paired.length/2,onewayPairs:r.stats?.oneway??0,randomPairs:r.stats?.random??0}:{})}:null;
+ const result=r?.settledAt!=null&&(!admin||!d.swipeReportDeleted?.[r.start])?{start:r.start,matched:r.paired.includes(id),reward:r.winner===id?r.gift:null,...(admin?{winner:r.winner?user(d,r.winner)?.nick||'탈퇴 회원':null,gift:r.gift,likes:r.likes,participants:r.participants,pairs:r.stats?.mutual??r.paired.length/2,onewayPairs:r.stats?.oneway??0,randomPairs:r.stats?.random??0,relaxedPairs:r.stats?.relaxed??0}:{})}:null;
  const base={...s,result};
  if(admin)return {...base,anchor:d.swipeStart??null,participants:r?.settledAt===null?Object.keys(r.votes).length:0};
  if(s.phase!=='open'||r?.start!==s.start||r.settledAt!==null)return base;
@@ -332,7 +353,7 @@ const colorRGB=x=>[1,3,5].map(i=>parseInt(x.slice(i,i+2),16));
 const rgbHex=rgb=>'#'+rgb.map(x=>Math.max(0,Math.min(255,Math.round(x))).toString(16).padStart(2,'0')).join('');
 function endRoom(d,r,at,reason){if(r.ended)return;refundPendingChatTickets(d,r);r.ended=at;r.endReason=reason;/* An ending room does not cancel a valid reservation for the next midnight. */}
 function clean(d,t=now(d)){let changed=false;for(const r of d.rooms){if(!r.ended&&t>=r.expires){endRoom(d,r,r.expires,'시간 종료');changed=true}if(r.ended&&t>=r.ended+12*H&&!r.purged){r.messages=[];r.purged=true;changed=true}}return changed}
-function createRoom(d,a,b,kind='random',t=now(d)){let r={id:uid(),kind,pair:[a,b],started:t,expires:t+24*H,extended:false,extend:[],extensionRequest:null,reveal:{requester:null,accepted:false},identityChecks:{},ended:null,messages:[],purged:false,aliases:{[a]:user(d,a).alias,[b]:user(d,b).alias},nicks:{[a]:user(d,a).nick,[b]:user(d,b).nick}};if(isSaturday(d,t)&&satAnswer(d,a,t)!==null){r.saturday={date:nextSaturdayDate(d,t),questionId:d.saturdayQuestion.id,choice:satAnswer(d,a,t)};r.messages.push({system:true,text:'토요일 질문에 같은 답변을 선택해 연결된 대화입니다.',time:t})}if(kind==='designated')r.messages.push({system:true,text:'매칭 상대 지정권으로 연결된 대화입니다.',time:t});if(kind==='swipe')r.messages.push({system:true,text:'스와이핑 이벤트에서 서로 좋아요를 선택해 연결된 대화입니다.',time:t});if(kind==='priority')r.messages.push({system:true,text:'마스터 우선 매칭으로 연결된 대화입니다.',time:t});if(b==='bot')r.messages.push({from:b,text:'안녕하세요! 편하게 이야기 나눠요.',time:t});r.matchSlot=roomMatchSlot(r);d.rooms.push(r);if(d.queueSlot==null||d.queueSlot===r.matchSlot)d.queue=d.queue.filter(id=>id!==a&&id!==b);return r}
+function createRoom(d,a,b,kind='random',t=now(d)){let r={id:uid(),kind,pair:[a,b],started:t,expires:t+24*H,extended:false,extend:[],extensionRequest:null,reveal:{requester:null,accepted:false},identityChecks:{},ended:null,messages:[],purged:false,aliases:{[a]:user(d,a).alias,[b]:user(d,b).alias},nicks:{[a]:user(d,a).nick,[b]:user(d,b).nick}};if(isSaturday(d,t)&&sameSaturdayAnswer(d,a,b,t)){r.saturday={date:nextSaturdayDate(d,t),questionId:d.saturdayQuestion.id,choice:satAnswer(d,a,t)};r.messages.push({system:true,text:'토요일 질문에 같은 답변을 선택해 연결된 대화입니다.',time:t})}if(kind==='designated')r.messages.push({system:true,text:'매칭 상대 지정권으로 연결된 대화입니다.',time:t});if(kind==='swipe')r.messages.push({system:true,text:'스와이핑 이벤트에서 서로 좋아요를 선택해 연결된 대화입니다.',time:t});if(kind==='priority')r.messages.push({system:true,text:'마스터 우선 매칭으로 연결된 대화입니다.',time:t});if(b==='bot')r.messages.push({from:b,text:'안녕하세요! 편하게 이야기 나눠요.',time:t});r.matchSlot=roomMatchSlot(r);d.rooms.push(r);if(d.queueSlot==null||d.queueSlot===r.matchSlot)d.queue=d.queue.filter(id=>id!==a&&id!==b);return r}
 function peerName(r,id){const peer=opposite(r,id);return hasIdentityAccess(r,id)?r.nicks[peer]:r.aliases[peer]||'익명 상대'}
 function hasIdentityAccess(r,id){return !!(r?.reveal?.accepted||r?.identityChecks?.[id]?.status==='accepted')}
 function identityRequest(r,id){const q=r?.identityChecks?.[id];return q?.status==='pending'?q:null}
@@ -586,7 +607,7 @@ function pvpAdvanceBlocks(m,t){if(m.status!=='playing'||m.game!=='blocks')return
 function pvpApplyBlock(m,id,action,t=Date.now()){if(m.status!=='playing'||m.game!=='blocks'||!m.players.includes(id))return false;let changed=pvpAdvanceBlocks(m,t);if(m.status!=='playing')return changed;let g=m.boards[id];if(!g.piece||g.status!=='playing')return changed;let alive=true,moved=false;if(action==='left')moved=shiftBlock(g,-1,0);else if(action==='right')moved=shiftBlock(g,1,0);else if(action==='rotate')moved=rotateBlock(g);else if(action==='hold'){if(g.holdUsed)return changed;alive=holdBlock(g);g.lastGravity=t;moved=true}else if(action==='down'){if(shiftBlock(g,0,1))g.score++;else alive=lockBlock(g);g.lastGravity=t;moved=true}else if(action==='drop'){let n=blockDropDistance(g);g.piece.y+=n;g.score+=n*2;alive=lockBlock(g);g.lastGravity=t;moved=true}else return changed;if(!alive){g.status='finished';g.piece=null}pvpDecideBlocks(m);return moved||changed}
 function pvpApplyOmok(m,id,r,c){if(m.game!=='omok'||m.status!=='playing')return false;let side=m.players.indexOf(id)+1;if(!side||!applyOmokStone(m.omok,r,c,side))return false;if(m.omok.winner!==null)pvpFinish(m,m.omok.winner?m.players[m.omok.winner-1]:null,m.omok.winner?'오목 완성':'무승부');return true}
 function pvpTouch(s,d,id,t=Date.now()){let changed=pvpPruneQueue(s,d,t),q=s.queue.find(x=>x.id===id);if(q&&t-q.seen>=PVP_HEARTBEAT){q.seen=t;changed=true}let m=pvpActiveMatch(s,id);if(!m)return changed;let rival=pvpOther(m,id),selfStale=t-m.seen[id]>=PVP_TIMEOUT,rivalStale=t-m.seen[rival]>=PVP_TIMEOUT;if(selfStale&&rivalStale){pvpFinish(m,null,'양측 접속 종료',t);return true}if(!pvpEligible(d,rival)||rivalStale){pvpFinish(m,id,'상대 접속 종료',t);return true}if(selfStale){pvpFinish(m,rival,'상대 접속 종료',t);return true}if(t-m.seen[id]>=PVP_HEARTBEAT){m.seen[id]=t;changed=true}return pvpAdvanceBlocks(m,t)||changed}
-function initial(){return {version:1,clockOffset:0,dayMode:'real',users:[],rooms:[],boardPosts:[],swipeStart:null,swipeRound:null,queue:[],queueSlot:null,queueBatchPending:false,dailyUsage:{},saves:{},gifts:{},giftLogs:[],priorityRequests:[],saturdayQuestion:null,saturdayAnswers:{},coins:{},coinPrices:{...DEFAULT_COIN_PRICES},coinPriceDefaultsVersion:2,coinLogs:[],miniGameResults:[]}}
+function initial(){return {version:1,clockOffset:0,dayMode:'real',users:[],rooms:[],boardPosts:[],swipeStart:null,swipeRound:null,swipeHistory:{},matchLogDeleted:{},swipeReportDeleted:{},queue:[],queueSlot:null,queueBatchPending:false,dailyUsage:{},saves:{},gifts:{},giftLogs:[],priorityRequests:[],saturdayQuestion:null,saturdayAnswers:{},coins:{},coinPrices:{...DEFAULT_COIN_PRICES},coinPriceDefaultsVersion:2,coinLogs:[],miniGameResults:[]}}
 function settleMiniGameReward(d,userId,gameId,roundId,result){let u=user(d,userId),g=MINI_GAMES.find(x=>x.id===gameId);if(!u||u.demoBot||u.status!=='approved'||!g||typeof roundId!=='string'||!roundId.trim()||roundId.length>128)return {ok:false,reason:'invalid'};let coins=calculateGameReward(gameId,result);if(coins===null)return {ok:false,reason:'invalid_result'};if(d.miniGameResults.some(x=>x.userId===userId&&x.gameId===gameId&&x.roundId===roundId))return {ok:false,reason:'already_paid'};let bonusCoins=tileBonusReward(g.reward,result),value=g.reward.metric==='win'?result.won:result[g.reward.metric],detail=g.name+(g.reward.difficultyRewards?' · '+g.reward.difficultyRewards.find(x=>x[0]===result.difficulty)[1]:'')+' · '+(g.reward.metric==='win'?(value?'승리':'미승리'):coinFmt(value)+g.reward.unit)+(bonusCoins?' · 2048 타일 달성 +'+bonusCoins+'코인':'');if(coins&&!coinChange(d,userId,coins,'미니게임 보상',detail))return {ok:false,reason:'wallet_error'};d.miniGameResults.push({id:uid(),userId,gameId,roundId,metric:g.reward.metric,value,coins,...(g.reward.difficultyRewards?{difficulty:result.difficulty}:{}),...(g.reward.tileBonus?{highest:result.highest??0,bonusCoins}:{}),finishedAt:now(d)});return {ok:true,coins,balance:coinBalance(d,userId),...(g.reward.tileBonus?{bonusCoins}: {})}}
 function pvpSettle(d,m){if(m.status!=='finished'||m.settled)return false;let changed=false;for(let id of m.players){if(!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id))continue;let won=m.winner===id,coins=won?PVP_REWARD:0;if(coins&&!coinChange(d,id,coins,'미니게임 보상',MINI_GAMES.find(x=>x.id===m.game).name+' · 유저 대결 승리'))continue;d.miniGameResults.push({id:uid(),userId:id,gameId:m.game,roundId:m.id,mode:'pvp',metric:'win',value:won,coins,finishedAt:now(d)});changed=true}m.settled=m.players.every(id=>!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id));return changed||m.settled}
 
@@ -602,9 +623,9 @@ function applyMineAction(g,action,index){
  if(g.status!=='playing'||g.won||g.lost||!Number.isInteger(index)||index<0||index>=g.cells.length)return false;
  let cell=g.cells[index];
  if(action==='flag'){if(cell==='flag'){g.cells[index]='hidden';g.flags--}else if(cell==='hidden'&&g.flags<g.mineCount){g.cells[index]='flag';g.flags++}else return false;g.moves++;return true}
- // A revealed number can act on its neighborhood, based solely on
- // information visible to the player. Never consult hidden mines to auto-flag.
- if(action==='smart'){
+ // Number taps never place flags. Preserve the old smart action as an
+ // alias so older clients also require manually placed flags before opening.
+ if(action==='chord'||action==='smart'){
   if(typeof cell!=='number'||cell===0||!g.mines)return false;
   const neighbors=mineNeighbors(g.size,index),hidden=neighbors.filter(i=>g.cells[i]==='hidden'),flags=neighbors.filter(i=>g.cells[i]==='flag').length;
   if(!hidden.length)return true;
@@ -612,9 +633,6 @@ function applyMineAction(g,action,index){
    // Chording with incorrect flags can still lose, just as a normal reveal.
    for(const i of hidden){if(g.lost||g.won)break;if(g.cells[i]==='hidden')applyMineAction(g,'open',i)}
    return true
-  }
-  if(flags+hidden.length===cell&&g.flags+hidden.length<=g.mineCount){
-   for(const i of hidden)g.cells[i]='flag';g.flags+=hidden.length;g.moves++;
   }
   return true
  }

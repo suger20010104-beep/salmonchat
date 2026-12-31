@@ -597,3 +597,100 @@ test('PvP exposes signup nicknames only in participant match scopes, not anonymo
  }
  assert.equal(E.coinBalance(d,a),60);
 });
+
+test('message edits are sender- and room-scoped, preserve original time and stop at the exact five-minute boundary',async()=>{
+ const {d,a,b}=await setup(),old=Date.now,at=Date.parse('2027-01-07T15:00:00Z');
+ try{
+  Date.now=()=>at;const r=E.createRoom(d,a,b,'random',at);
+  await command(d,a,'message',{roomId:r.id,message:'첫 문장'});
+  const m=r.messages.at(-1),id=m.id;assert.equal(typeof id,'string');assert.equal(m.time,at);
+  const edit=(who,message,roomId=r.id,messageId=id)=>command(d,who,'message-edit',{roomId,messageId,message});
+  await assert.rejects(edit(b,'상대의 위조'),/본인이 보낸/);await assert.rejects(edit('master','관리자 수정'));
+  await assert.rejects(edit(a,'다른 방','not-my-room'));await assert.rejects(edit(a,'가짜 ID',r.id,'fake'));
+  await assert.rejects(edit(a,'  '));await assert.rejects(edit(a,'x'.repeat(1001)));
+  Date.now=()=>at+1000;
+  await edit(a,'두 번째 문장');assert.equal(m.text,'두 번째 문장');assert.equal(m.id,id);assert.equal(m.time,at);assert.equal(m.editedAt,at+1000);
+  assert.equal(project(d,b).state.rooms[0].messages.at(-1).text,'두 번째 문장');assert.equal(project(d,b).state.rooms[0].messages.at(-1).editedAt,at+1000);
+  assert.equal(project(d,'master').state.rooms[0].messages.length,0);
+  await command(d,b,'message',{roomId:r.id,message:'상대 메시지'});
+  const other=r.messages.at(-1);assert.notEqual(other.id,id);
+  Date.now=()=>at+299999;await edit(a,'마지막 수정');assert.equal(m.editedAt,at+299999);assert.equal(m.time,at);
+  assert.equal(r.messages[0].id,id);assert.equal(r.messages[1],other);
+  Date.now=()=>at+300000;await assert.rejects(edit(a,'늦은 수정'),e=>e.status===409&&e.message.includes('5분'));
+  assert.equal(m.text,'마지막 수정');assert.equal(m.editedAt,at+299999);
+  await command(d,a,'leave',{roomId:r.id});
+  await assert.rejects(edit(b,'닫힌 대화 수정',r.id,other.id));
+  await command(d,a,'save-room',{id:r.id});assert.equal(d.saves[a][0].messages[0].text,'마지막 수정');assert.equal(d.saves[a][0].messages[0].editedAt,at+299999);
+ }finally{Date.now=old}
+});
+
+test('active legacy messages without IDs remain editable for their original five minutes; room expiry and system messages are immutable',async()=>{
+ const {d,a,b}=await setup(),old=Date.now,at=Date.parse('2027-01-07T15:03:00Z');
+ try{
+  Date.now=()=>at;const r=E.createRoom(d,a,b,'random',at-1000);
+  r.messages.push({system:true,text:'시스템',time:at-2000},{from:a,text:'이전 버전 메시지',time:at-1000});
+  const projected=project(d,a).state.rooms[0].messages;
+  const id=projected[1].id;assert.equal(id,'legacy:1');assert.equal(r.messages[1].id,undefined);
+  await command(d,a,'message',{roomId:r.id,message:'새 메시지'});
+  await assert.rejects(command(d,a,'message-edit',{roomId:r.id,messageId:'legacy:0',message:'시스템 변경'}));
+  await command(d,a,'message-edit',{roomId:r.id,messageId:id,message:'이전 버전 수정'});
+  assert.equal(r.messages[1].id,id);assert.equal(r.messages[1].time,at-1000);assert.equal(r.messages[1].editedAt,at);
+  assert.equal(project(d,b).state.rooms[0].messages[1].text,'이전 버전 수정');
+  r.expires=at+1000;Date.now=()=>r.expires;
+  await assert.rejects(command(d,a,'message-edit',{roomId:r.id,messageId:id,message:'종료 후 변경'}));
+  assert.equal(r.messages[1].text,'이전 버전 수정');
+ }finally{Date.now=old}
+});
+
+test('identity guessing is nickname-only, once per member per room, and pays exactly one randomized item privately',async()=>{
+ const {d,a,b}=await setup();
+ const c={id:'guess-c',nick:'🐟',alias:'비밀C',status:'approved',position:'M'},pending={id:'guess-pending',nick:'미승인',status:'pending'},bot={id:'guess-bot',nick:'봇',status:'approved',demoBot:true};d.users.push(c,pending,bot);
+ const r=E.createRoom(d,a,b),other=E.createRoom(d,a,c.id);
+ const initial=project(d,a).state;
+ assert.deepEqual(new Set(initial.identityGuessCandidates),new Set(['회원B','🐟']));
+ assert(initial.identityGuessCandidates.every(n=>typeof n==='string'));
+ assert(!('identityGuessCandidates' in project(d,pending.id).state));
+ assert(!('identityGuessCandidates' in project(d,null).state));
+ assert(!('identityGuessCandidates' in project(d,'master').state));
+ assert.equal(initial.rooms.find(x=>x.id===r.id).nicks[b],'');
+ assert.equal(initial.rooms.find(x=>x.id===r.id).canGuessIdentity,true);
+ for(const nick of ['회원A','미승인','봇','비밀C',c.id,'unknown'])await assert.rejects(command(d,a,'identity-guess',{roomId:r.id,nick}));
+ assert(!r.identityGuesses);
+ await assert.rejects(command(d,c.id,'identity-guess',{roomId:r.id,nick:'회원B'}));
+ await assert.rejects(command(d,pending.id,'identity-guess',{roomId:r.id,nick:'회원B'}));
+ await assert.rejects(command(d,'master','identity-guess',{roomId:r.id,nick:'회원B'}));
+ const before=E.totalGifts(d,a);
+ assert.match((await command(d,a,'identity-guess',{roomId:r.id,nick:'회원B',reward:'invented',quantity:100})).message,/정답!/);
+ const result=r.identityGuesses[a];
+ assert.equal(result.correct,true);assert(Object.hasOwn(E.GIFT_TYPES,result.reward));assert.equal(E.totalGifts(d,a),before+1);
+ assert.equal(d.giftLogs.filter(x=>x.userId===a&&x.action==='정체 맞추기 보상').length,1);
+ let own=project(d,a).state.rooms.find(x=>x.id===r.id),peer=project(d,b).state.rooms.find(x=>x.id===r.id);
+ assert.equal(own.identityGuess.correct,true);assert.equal(own.canGuessIdentity,false);assert.equal(own.nicks[b],'');assert(!own.identityGuesses);assert(!peer.identityGuess);assert(!peer.identityGuesses);assert.equal(peer.canGuessIdentity,true);
+ assert(!project(d,'master').state.rooms.find(x=>x.id===r.id).identityGuesses);
+ assert.equal(r.messages.length,0); // No shared announcement or identity reveal.
+ await assert.rejects(command(d,a,'identity-guess',{roomId:r.id,nick:'🐟'}));
+ const reloaded=normalizeState(JSON.parse(JSON.stringify(d)));
+ await assert.rejects(command(reloaded,a,'identity-guess',{roomId:r.id,nick:'회원B'}));
+ assert.equal(E.totalGifts(reloaded,a),before+1);
+ await command(d,b,'identity-guess',{roomId:r.id,nick:'🐟'});
+ assert.equal(r.identityGuesses[b].correct,false);assert.equal(r.identityGuesses[b].reward,null);assert.equal(E.totalGifts(d,b),0);
+ await assert.rejects(command(d,b,'identity-guess',{roomId:r.id,nick:'회원A'}));
+ await command(d,a,'identity-guess',{roomId:other.id,nick:'🐟'});
+ assert.equal(E.totalGifts(d,a),before+2);
+ assert.equal(project(d,a).state.identityGuessCandidates,undefined);
+});
+test('identity guessing cannot reward already revealed identities or ended conversations, and does not replace ticket consent',async()=>{
+ const {d,a,b}=await setup(),r=E.createRoom(d,a,b);
+ await command(d,'master','grant',{member:a,type:'identity',quantity:1});
+ await command(d,a,'identity-request',{roomId:r.id});await command(d,b,'identity-accept',{roomId:r.id});
+ assert.equal(project(d,a).state.rooms[0].canGuessIdentity,false);
+ await assert.rejects(command(d,a,'identity-guess',{roomId:r.id,nick:'회원B'}));
+ assert.equal(project(d,b).state.rooms[0].canGuessIdentity,true);
+ await command(d,b,'identity-guess',{roomId:r.id,nick:'회원A'});
+ assert.equal(project(d,b).state.rooms[0].nicks[a],'');assert(!E.hasIdentityAccess(r,b));
+ await command(d,b,'leave',{roomId:r.id});
+ await assert.rejects(command(d,b,'identity-guess',{roomId:r.id,nick:'회원A'}));
+ assert(!project(d,b).state.identityGuessCandidates);
+ await command(d,b,'save-room',{id:r.id});
+ assert(!project(d,b).state.saves[b][0].identityGuesses);assert(!project(d,b).state.saves[b][0].identityGuess);
+});

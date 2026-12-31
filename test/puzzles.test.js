@@ -29,13 +29,25 @@ test('new games share the existing five-play solo limit and not the PvP limit',a
  let d=setup();await assert.rejects(start(d,'mines',3));assert.equal(E.dailyUsage(d,'a').solo,0);for(let game of ['number','blocks','mines','sudoku','spider']){await start(d,game);await act(d,'finish')}assert.equal(E.dailyUsage(d,'a').solo,5);assert.equal(E.dailyUsage(d,'a').pvp,0);await assert.rejects(start(d,'mines'));await assert.rejects(start(d,'sudoku'));
 });
 
-test('mine number tap flags all remaining forced mines, opens safe neighborhood, and preserves wrong-flag risk',()=>{
+test('number tap cannot place even logically forced flags, including legacy smart action',async()=>{
+ let d=setup();await start(d,'mines');const g=d.solos.a.g;
+ g.mines=Array(81).fill(false);g.mines[0]=true;for(let i=72;i<81;i++)g.mines[i]=true;
+ for(const i of [10,1,2,9,11,18,19,20])g.cells[i]=E.mineNeighbors(9,i).filter(k=>g.mines[k]).length;
+ g.revealed=8;
+ const before=structuredClone(g);
+ for(const action of ['smart','chord']){await act(d,action,{index:10});assert.deepEqual(g,before);assert.equal(g.cells[0],'hidden');assert.equal(g.flags,0)}
+ await act(d,'flag',{index:0});assert.equal(g.cells[0],'flag');assert.equal(g.flags,1);
+ const flagged=structuredClone(g);await act(d,'chord',{index:10});assert.deepEqual(g,flagged);
+});
+test('number tap opens unflagged neighbors only when manually placed flag count matches',()=>{
  const board=()=>{const g={...E.newMinesState('a',1),size:5,mineCount:2,cells:Array(25).fill('hidden'),mines:Array(25).fill(false)};g.mines[0]=true;g.mines[24]=true;return g};
- let g=board(); // open all safe neighbors of index 6 except index 0
- for(const i of [6,1,2,5,7,10,11,12]){g.cells[i]=E.mineNeighbors(5,i).filter(k=>g.mines[k]).length;g.revealed++}
- assert.equal(g.cells[6],1);assert(E.applyMineAction(g,'smart',6));assert.equal(g.cells[0],'flag');assert.equal(g.flags,1);assert(!g.lost);
- g=board();assert(E.applyMineAction(g,'open',6));assert(E.applyMineAction(g,'flag',0));
- assert(E.applyMineAction(g,'smart',6));assert(E.mineNeighbors(5,6).filter(i=>i!==0).every(i=>typeof g.cells[i]==='number'));assert(!g.lost);
- g=board();assert(E.applyMineAction(g,'open',6));assert(E.applyMineAction(g,'flag',1));assert(E.applyMineAction(g,'smart',6));assert(g.lost);assert.equal(g.cells[0],'hit');
- g=board();assert(E.applyMineAction(g,'open',6));const before=structuredClone(g);assert(E.applyMineAction(g,'smart',6));assert.deepEqual(g,before);
+ for(const action of ['chord','smart']){
+  let g=board();assert(E.applyMineAction(g,'open',6));const before=structuredClone(g);
+  assert(E.applyMineAction(g,action,6));assert.deepEqual(g,before);
+  assert(E.applyMineAction(g,'flag',0));assert(E.applyMineAction(g,'flag',1));
+  const overflagged=structuredClone(g);assert(E.applyMineAction(g,action,6));assert.deepEqual(g,overflagged);
+  assert(E.applyMineAction(g,'flag',1));assert(E.applyMineAction(g,action,6));
+  assert(E.mineNeighbors(5,6).filter(i=>i!==0).every(i=>typeof g.cells[i]==='number'));assert(!g.lost);
+  g=board();assert(E.applyMineAction(g,'open',6));assert(E.applyMineAction(g,'flag',1));assert(E.applyMineAction(g,action,6));assert(g.lost);assert.equal(g.cells[0],'hit');
+ }
 });

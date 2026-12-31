@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync} from 'node:fs';
 import {D1Store,initializeD1,encodeState,decodeState} from '../src/storage.js';
-import {freshState,normalizeState,authCommand,authenticate,digest,command} from '../src/service.js';
+import {freshState,normalizeState,authCommand,authenticate,digest,command,maintain,project} from '../src/service.js';
+import * as E from '../src/engine.js';
 
 // Exercise the actual migration SQL and D1 prepared-statement/batch contract
 // against SQLite. Cloudflare network/runtime is verified separately by dry-run.
@@ -120,5 +121,44 @@ test('game pass price upgrade and redeemed allowance persist atomically across D
   assert.equal(d.gifts.u.gamepass,0);assert.equal(d.dailyUsage.u.soloBonus,2);assert.equal(d.coins.u,300);
   for(let i=0;i<7;i++)await command(d,'u','solo-start',{game:'number'});
   await assert.rejects(command(d,'u','solo-start',{game:'number'}));
+ }finally{Date.now=old;db.close()}
+});
+
+test('D1 stores edited message text and original send time across reloads without restarting the edit window',async()=>{
+ const db=new LocalD1(),old=Date.now,at=Date.parse('2026-12-17T15:00:00Z');
+ try{
+  const repo=new D1Store(db);await repo.load();let s=freshState();
+  for(const [nick,alias] of [['수정A','달'],['수정B','별']]){
+   const u=await authCommand(s,'signup',{nick,password:'1234',position:'M',relationship:'없음',appeal:'hi'},{},nick);
+   await command(s,'master','alias',{id:u.id,alias,approve:true});
+  }
+  const [a,b]=s.users.map(u=>u.id);Date.now=()=>at;
+  await command(s,a,'match');await command(s,b,'match');const room=s.rooms[0];
+  await command(s,a,'message',{roomId:room.id,message:'원래 내용'});const id=room.messages[0].id;
+  await repo.save(s);
+  const reloaded=new D1Store(db);s=await reloaded.load();
+  Date.now=()=>at+200000;await command(s,a,'message-edit',{roomId:room.id,messageId:id,message:'🐟 수정 내용'});
+  await reloaded.save(s);s=await new D1Store(db).load();
+  assert.deepEqual(s.rooms[0].messages[0],{id,from:a,text:'🐟 수정 내용',time:at,editedAt:at+200000});
+  Date.now=()=>at+300000;
+  await assert.rejects(command(s,a,'message-edit',{roomId:room.id,messageId:id,message:'늦은 수정'}),/5분/);
+ }finally{Date.now=old;db.close()}
+});
+
+
+test('D1 retains swipe participant reports and admin-only record deletion without deleting the underlying chat',async()=>{
+ const db=new LocalD1(),old=Date.now,start=Date.parse('2027-01-07T21:00:00+09:00');
+ try{
+  const repo=new D1Store(db);await repo.load();let s=freshState();s.swipeStart=start;Date.now=()=>start;
+  for(const [id,p] of [['a','T'],['b','T'],['c','B'],['d','B']])s.users.push({id,nick:'가입-'+id,alias:'익명-'+id,status:'approved',position:p,relationship:'없음',appeal:'소개'});
+  maintain(s);
+  for(const [a,b] of [['a','b'],['b','a'],['c','d'],['d','c']])await command(s,a,'swipe-vote',{start,token:s.swipeRound.cards.find(c=>c.id===b).token,liked:false});
+  Date.now=()=>start+12*E.H;maintain(s);assert.equal(s.rooms.length,2);await repo.save(s);
+  const reloaded=new D1Store(db);s=normalizeState(await reloaded.load());
+  const group=project(s,'master').state.matchGroups.find(g=>g.type==='swipe');assert.equal(group.report.participants.length,4);assert.equal(group.report.matchedCount,4);
+  await command(s,'master','match-result-delete',{groupKey:group.key});await reloaded.save(s);
+  s=normalizeState(await new D1Store(db).load());maintain(s);
+  assert(!project(s,'master').state.matchGroups.some(g=>g.key===group.key));assert.equal(project(s,'master').state.activeMatchCount,2);
+  assert.equal(s.rooms.length,2);assert.equal(project(s,'a').state.rooms.length,1);assert(project(s,'a').state.swipe.result.matched);
  }finally{Date.now=old;db.close()}
 });

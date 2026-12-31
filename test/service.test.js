@@ -694,3 +694,36 @@ test('identity guessing cannot reward already revealed identities or ended conve
  await command(d,b,'save-room',{id:r.id});
  assert(!project(d,b).state.saves[b][0].identityGuesses);assert(!project(d,b).state.saves[b][0].identityGuess);
 });
+
+test('read receipts are per-message, recipient-only, scoped to the active room and persistent',async()=>{
+ const {d,a,b}=await setup();
+ const c={id:'receipt-third',nick:'세번째',alias:'구름',status:'approved',position:'M'};d.users.push(c);
+ const r=E.createRoom(d,a,b),other=E.createRoom(d,a,c.id);
+ await command(d,a,'message',{roomId:r.id,message:'첫번째'});
+ await command(d,b,'message',{roomId:r.id,message:'답장'});
+ const first=r.messages.find(m=>m.from===a),own=r.messages.find(m=>m.from===b);
+ r.messages.push({from:a,text:'이전 버전 메시지',time:Date.now()},{id:'future-message',from:a,text:'아직 화면 밖',time:Date.now()});
+ const legacyIndex=r.messages.length-2,legacy=r.messages[legacyIndex],legacyId='legacy:'+legacyIndex;
+ r.messages.push({id:'system-message',system:true,text:'안내',time:Date.now()});
+ await command(d,a,'message',{roomId:other.id,message:'다른 방'});
+ const otherMsg=other.messages.find(m=>m.from===a);
+ assert.equal(project(d,a).state.rooms.find(x=>x.id===r.id).messages.find(x=>x.id===first.id).readAt,undefined);
+ assert.equal(project(d,b).state.rooms.find(x=>x.id===r.id).messages[legacyIndex].id,legacyId);
+ for(const [who,roomId,ids] of [[a,r.id,[first.id]],[b,r.id,[own.id]],[b,r.id,['system-message']],[b,r.id,[otherMsg.id]],[b,other.id,[otherMsg.id]],[c.id,r.id,[first.id]],['master',r.id,[first.id]],[null,r.id,[first.id]],[b,r.id,[]],[b,r.id,['missing',first.id]]]){
+  await assert.rejects(command(d,who,'message-read',{roomId,messageIds:ids}));
+ }
+ assert.equal(first.readAt,undefined);
+ await command(d,b,'message-read',{roomId:r.id,messageIds:[first.id,legacyId],readAt:1});
+ assert(Number.isFinite(first.readAt));assert(first.readAt>1);assert(Number.isFinite(legacy.readAt));
+ assert.equal(own.readAt,undefined);assert.equal(otherMsg.readAt,undefined);assert.equal(r.messages.find(m=>m.id==='future-message').readAt,undefined);
+ const stored=first.readAt;
+ await command(d,b,'message-read',{roomId:r.id,messageIds:[first.id]});assert.equal(first.readAt,stored);
+ assert.equal(project(d,a).state.rooms.find(x=>x.id===r.id).messages.find(x=>x.id===first.id).readAt,stored);
+ assert.equal(project(d,'master').state.rooms.find(x=>x.id===r.id).messages.length,0);
+ const {encodeState,decodeState}=await import('../src/storage.js'),reloaded=normalizeState(decodeState(encodeState(d)));
+ assert.equal(project(reloaded,a).state.rooms.find(x=>x.id===r.id).messages.find(x=>x.id===first.id).readAt,stored);
+ await command(reloaded,b,'message-read',{roomId:r.id,messageIds:['future-message']});
+ assert(Number.isFinite(reloaded.rooms.find(x=>x.id===r.id).messages.find(x=>x.id==='future-message').readAt));
+ await command(reloaded,b,'leave',{roomId:r.id});
+ await assert.rejects(command(reloaded,b,'message-read',{roomId:r.id,messageIds:[first.id]}));
+});

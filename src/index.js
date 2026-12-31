@@ -1,6 +1,7 @@
 import {DurableObject} from 'cloudflare:workers';
 import {nextMatchBoundary,nextSwipeBoundary} from './engine.js';
 import {D1Store,initializeD1} from './storage.js';
+import {nextPushBoundary,takeDuePush,sendPush,removeStalePush} from './push.js';
 import {freshState,normalizeState,authenticate,authCommand,command,maintain,project,digest,SESSION_AGE,ApiError} from './service.js';
 const COOKIE='__Host-salmon_session';
 const json=(body,status=200,headers={})=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff',...headers}});
@@ -8,7 +9,7 @@ function getToken(req){return (req.headers.get('cookie')||'').match(/(?:^|;\s*)_
 function cookie(value,age){return COOKIE+'='+value+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+age}
 const authActions=new Set(['signup','login','master-login','logout']);
 export class SalmonState extends DurableObject{
- constructor(ctx,env){super(ctx,env);this.ctx=ctx;this.env=env;this.tail=Promise.resolve();this.rate=new Map();this.data=null;this.store=null}
+ constructor(ctx,env){super(ctx,env);this.ctx=ctx;this.env=env;this.tail=Promise.resolve();this.rate=new Map();this.chatPresence=new Map();this.data=null;this.store=null}
  async ensureLoaded(){
   if(this.data)return;
   const sql=this.ctx.storage.sql;
@@ -26,15 +27,34 @@ export class SalmonState extends DurableObject{
  }
  async commit(){await this.planAlarm();await this.store.save(this.data)}
  resetAfterFailure(){this.data=null;this.store=null}
- async planAlarm(){let now=Date.now(),next=Math.min(now+60*60*1000,nextMatchBoundary(now),nextSwipeBoundary(this.data,now));for(let r of this.data.rooms){if(!r.ended)next=Math.min(next,r.expires);else if(!r.purged)next=Math.min(next,r.ended+12*3600000)}for(let m of this.data.pvp.matches)if(m.status==='playing')next=Math.min(next,Math.max(...Object.values(m.seen))+90000);let at=Math.max(Date.now()+100,next);let old=await this.ctx.storage.getAlarm();if(old===null||old>at||old<=Date.now())await this.ctx.storage.setAlarm(at)}
+ async planAlarm(){let now=Date.now(),next=Math.min(now+60*60*1000,nextMatchBoundary(now),nextSwipeBoundary(this.data,now),nextPushBoundary(this.data));for(let r of this.data.rooms){if(!r.ended)next=Math.min(next,r.expires);else if(!r.purged)next=Math.min(next,r.ended+12*3600000)}for(let m of this.data.pvp.matches)if(m.status==='playing')next=Math.min(next,Math.max(...Object.values(m.seen))+90000);let at=Math.max(Date.now()+100,next);let old=await this.ctx.storage.getAlarm();if(old===null||old>at||old<=Date.now())await this.ctx.storage.setAlarm(at)}
  serial(fn){const p=this.tail.then(fn,fn);this.tail=p.catch(()=>{});return p}
- alarm(){return this.serial(async()=>{try{await this.ensureLoaded();if(maintain(this.data)){this.data.revision++;await this.commit()}else await this.planAlarm()}catch(e){this.resetAfterFailure();throw e}})}
+ recordChatPresence(d,id,view,t=Date.now()){
+  if(id&&view&&d.rooms.some(r=>r.id===view&&!r.ended&&t<r.expires&&r.pair.includes(id)))this.chatPresence.set(id+':'+view,t);
+  if(this.chatPresence.size>600)for(const [k,v] of this.chatPresence)if(t-v>15000)this.chatPresence.delete(k)
+ }
+ async deliverPushJobs(jobs,keys){
+  if(!keys||!jobs.length)return;
+  const stale=[];
+  // Bound simultaneous network requests. Never hold the chat serialization
+  // lock while waiting for a browser push service.
+  for(let start=0;start<jobs.length;start+=5)await Promise.all(jobs.slice(start,start+5).map(async j=>{
+   try{const {status}=await sendPush(keys,j.sub,j.roomId,this.env.VAPID_SUBJECT||'https://salmonchat.pages.dev/');if(status===404||status===410)stale.push(j)}catch{/* chat delivery is independent of best-effort notifications */}
+  }));
+  if(stale.length)await this.serial(async()=>{try{await this.ensureLoaded();let dirty=false;for(const j of stale)dirty=removeStalePush(this.data,j.id,j.sub)||dirty;if(dirty){this.data.revision++;await this.commit()}}catch(e){this.resetAfterFailure();throw e}})
+ }
+ alarm(){return this.serial(async()=>{try{
+  await this.ensureLoaded();const t=Date.now(),dirty=maintain(this.data),batch=takeDuePush(this.data,t,q=>{const seen=this.chatPresence.get(q.id+':'+q.roomId);return Number.isFinite(seen)&&seen>=q.sentAt&&t-seen<=5000});
+  if(dirty||batch.changed){this.data.revision++;await this.commit()}else await this.planAlarm();
+  if(batch.jobs.length)this.ctx.waitUntil(this.deliverPushJobs(batch.jobs,structuredClone(this.data.pushKeys)).catch(()=>{}));
+ }catch(e){this.resetAfterFailure();throw e}})}
  fetch(req){return this.serial(async()=>{try{await this.ensureLoaded();return await this.handle(req)}catch(e){this.resetAfterFailure();console.error('Salmon storage/request failed',e);return json({error:'서버 저장소 처리 중 오류가 발생했어요. 잠시 뒤 다시 시도해 주세요.'},503)}})}
  async handle(req){let url=new URL(req.url),d=this.data,token=getToken(req),hash=token?await digest(token):'',id=authenticate(d,hash);let dirty=maintain(d,id);let responseHeaders={},message='',goto,error=null;
   if(url.pathname==='/api/state'&&req.method==='GET'){
+   this.recordChatPresence(d,id,url.searchParams.get('view'));
    if(dirty){d.revision++;await this.commit()}
    const since=url.searchParams.get('since'),as=url.searchParams.get('as');if(since!==null&&Number(since)===d.revision&&as===(id||''))return json({unchanged:true,id:id||null,revision:d.revision,serverNow:Date.now()});
-   return json(project(d,id))
+   return json(project(d,id,hash))
   }
   if(url.pathname!=='/api/action'||req.method!=='POST'){if(dirty){d.revision++;await this.commit()}return json({error:'Not found'},404)}
   try{
@@ -43,15 +63,15 @@ export class SalmonState extends DurableObject{
    // Limit bursts from each session. Authentication attempts also have a persistent IP/nickname limiter.
    const rk=id||req.headers.get('cf-connecting-ip')||'unknown',t=Date.now();let rl=this.rate.get(rk);if(!rl||t-rl.start>10000){rl={start:t,count:0};this.rate.set(rk,rl)}if(++rl.count>180)throw new ApiError('요청이 너무 많아요. 잠시 기다려 주세요.',429);
    if(this.rate.size>1000)for(let [k,v] of this.rate)if(t-v.start>10000)this.rate.delete(k);
-   if(authActions.has(action)){if(id&&action!=='logout')throw new ApiError('먼저 로그아웃해 주세요.',409);dirty=true;const a=await authCommand(d,action,payload,this.env,req.headers.get('cf-connecting-ip')||'unknown',hash);id=a.id;message=a.message;if(a.token)responseHeaders['set-cookie']=cookie(a.token,SESSION_AGE/1000);if(a.clearCookie)responseHeaders['set-cookie']=cookie('',0)}
-   else{if(!id)throw new ApiError('로그인이 필요해요.',401);const r=await command(d,id,action,payload);message=r?.message||'';goto=r?.goto;dirty=true}
+   if(authActions.has(action)){if(id&&action!=='logout')throw new ApiError('먼저 로그아웃해 주세요.',409);dirty=true;const a=await authCommand(d,action,payload,this.env,req.headers.get('cf-connecting-ip')||'unknown',hash);id=a.id;message=a.message;if(a.token){hash=await digest(a.token);responseHeaders['set-cookie']=cookie(a.token,SESSION_AGE/1000)}if(a.clearCookie)responseHeaders['set-cookie']=cookie('',0)}
+   else{if(!id)throw new ApiError('로그인이 필요해요.',401);const r=await command(d,id,action,payload,{sessionHash:hash});message=r?.message||'';goto=r?.goto;dirty=true}
    dirty=maintain(d,id)||dirty
   }catch(e){if(!(e instanceof ApiError))throw e;error=e}
   // Commit separately from business errors: a failed D1 write must never
   // trigger a second save, return a success cookie, or expose uncommitted data.
   if(dirty){d.revision++;await this.commit()}
-  if(error)return json({...project(d,id),error:error.message},error.status);
-  return json({...project(d,id),message,goto},200,responseHeaders)
+  if(error)return json({...project(d,id,hash),error:error.message},error.status);
+  return json({...project(d,id,hash),message,goto},200,responseHeaders)
  }
 }
 export default {async fetch(req,env){let url=new URL(req.url);if(url.pathname.startsWith('/api/')){

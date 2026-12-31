@@ -1,12 +1,13 @@
 import * as E from './engine.js';
+import * as P from './push.js';
 export const SESSION_AGE=7*24*E.H;
 const enc=new TextEncoder(),hex=b=>Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('');
 export const digest=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
 const randomToken=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const equal=(a,b)=>{if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0};
 export async function hashPassword(p,salt=randomToken()){const key=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveBits']);let hash=hex(await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256));return {passwordSalt:salt,passwordHash:hash}}
-export function freshState(){return {...E.initial(),users:[],sessions:{},loginLimits:{},solos:{},pvp:{queue:[],matches:[]},revision:0}}
-export function normalizeState(d){d.sessions??={};d.queueSlot??=null;d.queueBatchPending??=false;d.dailyUsage??={};d.boardPosts??=[];d.swipeStart??=null;d.swipeRound??=null;d.swipeHistory??={};d.matchLogDeleted??={};d.swipeReportDeleted??={};d.loginLimits??={};d.solos??={};d.coinPrices??={};if((d.coinPriceDefaultsVersion??0)<2){if(!Object.hasOwn(d.coinPrices,'gamepass'))d.coinPrices.gamepass=E.DEFAULT_COIN_PRICES.gamepass;d.coinPriceDefaultsVersion=2;d.revision=(d.revision??0)+1}d.pvp??={queue:[],matches:[]};d.revision??=0;d.dayMode='real';d.clockOffset=0;return d}
+export function freshState(){return P.normalizePush({...E.initial(),users:[],sessions:{},loginLimits:{},solos:{},pvp:{queue:[],matches:[]},revision:0})}
+export function normalizeState(d){P.normalizePush(d);d.sessions??={};d.queueSlot??=null;d.queueBatchPending??=false;d.dailyUsage??={};d.boardPosts??=[];d.swipeStart??=null;d.swipeRound??=null;d.swipeHistory??={};d.matchLogDeleted??={};d.swipeReportDeleted??={};d.loginLimits??={};d.solos??={};d.coinPrices??={};if((d.coinPriceDefaultsVersion??0)<2){if(!Object.hasOwn(d.coinPrices,'gamepass'))d.coinPrices.gamepass=E.DEFAULT_COIN_PRICES.gamepass;d.coinPriceDefaultsVersion=2;d.revision=(d.revision??0)+1}d.pvp??={queue:[],matches:[]};d.revision??=0;d.dayMode='real';d.clockOffset=0;return d}
 export class ApiError extends Error{constructor(message,status=400){super(message);this.status=status}}
 const fail=(msg,status=400)=>{throw new ApiError(msg,status)}, check=(ok,msg='현재 실행할 수 없어요.',status=400)=>{if(!ok)fail(msg,status)};
 const text=(v,max,min=1)=>{check(typeof v==='string','입력값을 확인해 주세요.');let s=v.trim();check(s.length>=min&&s.length<=max,'입력 길이를 확인해 주세요.');return s};
@@ -34,12 +35,12 @@ function settleIdentityGuess(d,r,id,nick){
  return {message:correct?'정답! '+E.GIFT_TYPES[reward].name+' 1개를 획득했어요.':'아쉬워요! 정답이 아니에요. 이 대화의 도전은 종료됐어요.'};
 }
 export function authenticate(d,tokenHash){let s=tokenHash&&d.sessions[tokenHash];return s&&s.expires>Date.now()&&(s.id==='master'||E.user(d,s.id))?s.id:null}
-function revoke(d,id){for(let [k,v] of Object.entries(d.sessions))if(v.id===id)delete d.sessions[k]}
+function revoke(d,id){for(let [k,v] of Object.entries(d.sessions))if(v.id===id){delete d.sessions[k];P.removePushSession(d,k)}}
 async function createSession(d,id){let token=randomToken();d.sessions[await digest(token)]={id,expires:Date.now()+SESSION_AGE};return token}
 function loginThrottle(d,key){let t=Date.now(),v=d.loginLimits[key];if(!v||t-v.start>10*60*1000)v=d.loginLimits[key]={start:t,count:0};v.count++;check(v.count<=15,'로그인 시도가 많아요. 10분 뒤 다시 시도해 주세요.',429)}
 function cleanBio(v){const position=E.normalizePosition(v.position);check(position,'포지션은 T, M, B, TM, BM 중 하나를 입력해 주세요.');return {relationship:text(v.relationship,30),position,appeal:text(v.appeal,300)}}
 export async function authCommand(d,cmd,v,env,ip,hash){
- if(cmd==='logout'){let exiting=authenticate(d,hash);if(hash)delete d.sessions[hash];const hasOtherSession=exiting&&Object.values(d.sessions).some(s=>s.id===exiting&&s.expires>Date.now());if(exiting&&exiting!=='master'&&!hasOtherSession){E.pvpLeaveState(d.pvp,exiting,'상대 로그아웃');let solo=d.solos[exiting];if(solo&&['playing','paused'].includes(solo.g.status))settleSolo(d,exiting,solo,'로그아웃으로 종료')}return {id:null,clearCookie:true,message:'로그아웃했어요.'}}
+ if(cmd==='logout'){let exiting=authenticate(d,hash);if(hash){delete d.sessions[hash];P.removePushSession(d,hash)}const hasOtherSession=exiting&&Object.values(d.sessions).some(s=>s.id===exiting&&s.expires>Date.now());if(exiting&&exiting!=='master'&&!hasOtherSession){E.pvpLeaveState(d.pvp,exiting,'상대 로그아웃');let solo=d.solos[exiting];if(solo&&['playing','paused'].includes(solo.g.status))settleSolo(d,exiting,solo,'로그아웃으로 종료')}return {id:null,clearCookie:true,message:'로그아웃했어요.'}}
  let name=text(v.nick,30);loginThrottle(d,await digest('ip:'+ip));loginThrottle(d,await digest('nick:'+name.toLowerCase()));
  if(cmd==='signup'){check(d.users.length<300,'가입 정원이 가득 찼어요.',409);check(name.toLowerCase()!=='master'&&name.toLowerCase()!==(env.MASTER_NICK||'master').toLowerCase()&&!d.users.some(x=>x.nick.toLowerCase()===name.toLowerCase()),'사용할 수 없는 닉네임이에요.');let pw=await hashPassword(password(v.password)),id=E.uid();d.users.push({id,nick:name,alias:'',...cleanBio(v),status:'pending',created:Date.now(),...pw});return {id,token:await createSession(d,id),message:'가입 신청이 완료됐어요.'}}
  if(cmd==='master-login'){check(typeof env.MASTER_PASSWORD==='string'&&env.MASTER_PASSWORD.length>=4,'관리자 비밀값을 4자 이상으로 먼저 설정해 주세요.',503);let typed=typeof v.password==='string'&&v.password.length<=256?v.password:'';check(name.toLowerCase()===(env.MASTER_NICK||'master').toLowerCase()&&equal(await digest(typed),await digest(env.MASTER_PASSWORD)),'닉네임 또는 비밀번호가 올바르지 않아요.',401);return {id:'master',token:await createSession(d,'master'),message:'마스터 로그인 완료'} }
@@ -62,7 +63,7 @@ function soloAction(d,id,v){let s=d.solos[id];check(s&&s.game===v.game&&s.g.roun
  else if(s.game==='sudoku'){check(E.applySudokuAction(g,v.action,integer(v.index,0,80),integer(v.value,0,9)),'입력할 수 없는 칸이에요.');if(g.won)settleSolo(d,id,s,'스도쿠를 완성했어요!')}
  s.updated=Date.now();return {}
 }
-export function maintain(d,id=null,t=Date.now()){let changed=archiveLegacySwipe(d);changed=E.clean(d,t)||changed;changed=E.processMatching(d,t)||changed;for(let [k,s] of Object.entries(d.sessions))if(s.expires<=t){delete d.sessions[k];changed=true}for(let [k,v] of Object.entries(d.loginLimits))if(t-v.start>10*60*1000){delete d.loginLimits[k];changed=true}
+export function maintain(d,id=null,t=Date.now()){let changed=archiveLegacySwipe(d);changed=E.clean(d,t)||changed;changed=E.processMatching(d,t)||changed;for(let [k,s] of Object.entries(d.sessions))if(s.expires<=t){delete d.sessions[k];changed=true}changed=P.prunePush(d,t)||changed;for(let [k,v] of Object.entries(d.loginLimits))if(t-v.start>10*60*1000){delete d.loginLimits[k];changed=true}
  if(id&&id!=='master'){if(d.solos[id])changed=advanceSolo(d,id,d.solos[id],t)||changed;changed=E.pvpTouch(d.pvp,d,id,t)||changed}
  for(let m of d.pvp.matches){if(m.status==='playing'&&m.players.every(p=>t-m.seen[p]>=E.PVP_TIMEOUT)){E.pvpFinish(m,null,'양측 접속 종료',t);changed=true}if(m.status==='finished'&&!m.settled)changed=E.pvpSettle(d,m)||changed}
  return changed}
@@ -141,10 +142,10 @@ function adminMatchGroups(d){
  }
  return [...groups.values()].sort((a,b)=>b.start-a.start)
 }
-export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0,users:[],rooms:[],boardPosts:[],queue:[],queueSlot:null,dailyUsage:{},weeklyPurchases:{},saves:{},gifts:{},giftLogs:[],priorityRequests:[],saturdayQuestion:id?d.saturdayQuestion:null,saturdayAnswers:{},coins:{},coinPrices:d.coinPrices,coinPriceDefaultsVersion:d.coinPriceDefaultsVersion,coinLogs:[],miniGameResults:[]};let pvp={queue:[],matches:[]},solo=null;
+export function project(d,id,sessionHash=''){const base={version:1,dayMode:'real',clockOffset:0,users:[],rooms:[],boardPosts:[],queue:[],queueSlot:null,dailyUsage:{},weeklyPurchases:{},saves:{},gifts:{},giftLogs:[],priorityRequests:[],saturdayQuestion:id?d.saturdayQuestion:null,saturdayAnswers:{},coins:{},coinPrices:d.coinPrices,coinPriceDefaultsVersion:d.coinPriceDefaultsVersion,coinLogs:[],miniGameResults:[]};let pvp={queue:[],matches:[]},solo=null;
  base.boardPosts=boardProjection(d,id);base.swipe=E.swipeProjection(d,id);
  if(id==='master'){Object.assign(base,{users:d.users.map(publicUser),rooms:d.rooms.filter(r=>!d.matchLogDeleted?.[r.id]&&!d.swipeReportDeleted?.[swipeRoomStart(r)]).map(r=>safeRoom(r,id,true)),activeMatchCount:d.rooms.filter(r=>!r.ended).length,matchGroups:adminMatchGroups(d),queue:d.queue,queueSlot:d.queueSlot,gifts:d.gifts,giftLogs:d.giftLogs.slice(0,200),priorityRequests:d.priorityRequests,saturdayAnswers:d.saturdayAnswers,coins:d.coins,coinLogs:d.coinLogs.slice(0,100)})}
- else if(id){let u=E.user(d,id);if(u){base.users.push(publicUser(u));const canPick=E.canUseDesignated(d,u);
+ else if(id){let u=E.user(d,id);if(u){if(u.status==='approved'){base.pushPublicKey=d.pushKeys?.publicKey||null;base.pushEnabled=P.pushDeviceEnabled(d,id,sessionHash)}base.users.push(publicUser(u));const canPick=E.canUseDesignated(d,u);
  for(const other of d.users){if(other.id===id||other.status!=='approved'||!canPick)continue;base.users.push({id:other.id,nick:other.alias,alias:other.alias,status:'approved',busy:!!E.active(d,other.id),priorityPending:!!E.pendingPriority(d,other.id),...(canPick?{relationship:other.relationship,position:other.position,appeal:other.appeal}:{})})}
  // Only the corresponding, approved, active chat participant receives the
  // peer's whitelisted bio. Keep it out of persisted rooms and saved archives.
@@ -165,7 +166,7 @@ export function project(d,id){const base={version:1,dayMode:'real',clockOffset:0
  if(d.solos[id]){solo=structuredClone(d.solos[id]);delete solo.g.rng;delete solo.g.bag;delete solo.g.mines;delete solo.g.solution;if(solo.game==='spider'){solo.g.stock=solo.g.stock.map(()=>({}));solo.g.columns=solo.g.columns.map(col=>col.map(c=>c.up?c:{up:false}));solo.g.undo=Array(solo.g.undo.length).fill(null)}}}}
  return {id:id||null,revision:d.revision,serverNow:Date.now(),state:base,pvp,solo}
 }
-export async function command(d,id,cmd,v={}){
+export async function command(d,id,cmd,v={},context={}){
  const master=id==='master',u=E.user(d,id);let r=u&&E.active(d,id);check(master||u,'로그인이 필요해요.',401);
  if(cmd==='board-delete'){
   check(master||u?.status==='approved','승인된 회원만 이용할 수 있어요.',403);
@@ -205,8 +206,22 @@ export async function command(d,id,cmd,v={}){
  }
  if(cmd==='priority-cancel'){let q=d.priorityRequests.find(x=>x.id===v.id&&x.status==='pending');check(q&&(master||q.userId===id),'요청을 취소할 수 없어요.');q.status='cancelled';q.resolvedAt=Date.now();if(E.user(d,q.userId))E.giftChange(d,q.userId,'priority',1,'반환');return {message:'우선 매칭권을 반환했어요.'}}
  check(!master&&u?.status==='approved','승인된 회원만 이용할 수 있어요.',403);
- if(['message','message-edit','identity-request','identity-guess','identity-accept','identity-decline','extend-request','extend-accept','extend-decline','leave'].includes(cmd)){r=E.activeRooms(d,id).find(room=>room.id===v.roomId);check(r&&Date.now()<r.expires,'해당 대화가 종료되었거나 접근할 수 없어요. 대화방을 다시 확인해 주세요.',409)}
+ if(['message','message-read','message-edit','identity-request','identity-guess','identity-accept','identity-decline','extend-request','extend-accept','extend-decline','leave'].includes(cmd)){r=E.activeRooms(d,id).find(room=>room.id===v.roomId);check(r&&Date.now()<r.expires,'해당 대화가 종료되었거나 접근할 수 없어요. 대화방을 다시 확인해 주세요.',409)}
  switch(cmd){
+ case 'push-config':{
+  const hash=context.sessionHash;check(hash&&authenticate(d,hash)===id,'로그인한 기기에서 알림을 설정해 주세요.',401);
+  if(!d.pushKeys)d.pushKeys=await P.generateVapid();
+  return {};
+ }
+ case 'push-subscribe':{
+  const hash=context.sessionHash;check(hash&&authenticate(d,hash)===id&&d.pushKeys,'알림 설정을 다시 시작해 주세요.',401);
+  const sub=await P.validateSubscription(v.subscription);check(sub,'지원하는 브라우저의 알림 정보가 아니에요.');
+  P.addPushSubscription(d,id,hash,sub);return {message:'이 기기의 새 메시지 알림을 켰어요.'};
+ }
+ case 'push-unsubscribe':{
+  const hash=context.sessionHash;check(hash&&authenticate(d,hash)===id,'로그인한 기기에서 알림을 설정해 주세요.',401);
+  P.removePushSession(d,hash);return {message:'이 기기의 새 메시지 알림을 껐어요.'};
+ }
  case 'swipe-vote':{
   const t=Date.now();
   E.ensureSwipeRound(d,t);
@@ -253,7 +268,18 @@ export async function command(d,id,cmd,v={}){
   if(E.activeInSlot(d,id,w.slot))return {goto:'chat',message:'같은 답을 고른 상대와 연결됐어요.'};
   return {message:'답변 제출 및 자동 매칭 신청이 완료됐어요. 같은 답을 고른 상대를 기다리고 있어요.'}
  }
- case 'message':{check(r&&!r.ended&&Date.now()<r.expires,'대화가 종료됐어요.');let msg=text(v.message,1000);check(r.messages.length<10000,'이 대화의 저장 한도에 도달했어요.');let prev=r.messages.findLast(x=>x.from===id);check(!prev||Date.now()-prev.time>=200,'메시지를 조금 천천히 보내 주세요.',429);r.messages.push({id:E.uid(),from:id,text:msg,time:Date.now()});return {}}
+ case 'message':{check(r&&!r.ended&&Date.now()<r.expires,'대화가 종료됐어요.');let msg=text(v.message,1000);check(r.messages.length<10000,'이 대화의 저장 한도에 도달했어요.');let prev=r.messages.findLast(x=>x.from===id);check(!prev||Date.now()-prev.time>=200,'메시지를 조금 천천히 보내 주세요.',429);const m={id:E.uid(),from:id,text:msg,time:Date.now()};r.messages.push(m);P.queueMessagePush(d,r,id,m,m.time);return {}}
+ case 'message-read':{
+  const t=Date.now(),ids=v.messageIds;
+  check(!r.ended&&!r.purged&&t<r.expires,'대화가 종료됐어요.',409);
+  check(Array.isArray(ids)&&ids.length>=1&&ids.length<=100&&ids.every(x=>typeof x==='string'&&x.length>=1&&x.length<=80),'확인한 메시지를 선택해 주세요.');
+  const wanted=new Set(ids),peer=E.opposite(r,id),received=r.messages.filter((m,i)=>!m.system&&m.from===peer&&wanted.has(chatMessageId(m,i)));
+  check(received.length===wanted.size,'상대방이 보낸 메시지만 읽음으로 처리할 수 있어요.',403);
+  // Acknowledgments from either device are idempotent and cannot mark future,
+  // own, or other-room messages. The server assigns the receipt time.
+  for(const m of received)if(!Number.isFinite(m.readAt))m.readAt=t;
+  return {};
+ }
  case 'message-edit':{
   const t=Date.now();
   check(typeof v.messageId==='string'&&v.messageId.length<=80,'수정할 메시지를 확인해 주세요.');

@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
 import {webcrypto} from 'node:crypto';
-import {freshState,authCommand,command,project,maintain} from '../src/service.js';
+import {freshState,authCommand,command,project,maintain,digest} from '../src/service.js';
 const code=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const env={MASTER_PASSWORD:'test-only-admin-secret-123',MASTER_NICK:'master'};
-function client(d){let id=null,handlers={},sessions=new Map(),els={app:{innerHTML:'',addEventListener(){}},'modal-root':{innerHTML:''},toast:{innerHTML:'',classList:{add(){},remove(){}}}};
- const fetch=async(url,opts)=>{try{if(opts.method==='GET'){maintain(d,id);return {json:async()=>project(d,id)}}let {action,payload}=JSON.parse(opts.body);let result={};if(['signup','login','master-login','logout'].includes(action)){result=await authCommand(d,action,payload,env,'mock-client-'+(id||payload.nick));id=result.id}else result=await command(d,id,action,payload);maintain(d,id);d.revision++;return {json:async()=>({...project(d,id),message:result?.message,goto:result?.goto})}}catch(e){return {json:async()=>({...project(d,id),error:e.message})}}};
- let ctx=vm.createContext({console,crypto:webcrypto,TextEncoder,Uint8Array,Intl,Date,Math,structuredClone,fetch,URL,localStorage:{getItem(){throw Error('localStorage must not be used')},setItem(){throw Error('localStorage must not be used')}},sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},document:{getElementById:n=>els[n]||null,querySelector:()=>null,addEventListener(n,f){(handlers[n]??=[]).push(f)},activeElement:null,visibilityState:'visible'},window:{addEventListener(){}},setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},FormData:class{constructor(f){return Object.entries(f.values)}},assert,handlers});vm.runInContext(code,ctx);return x=>vm.runInContext(x,ctx)
+function client(d){let id=null,sessionHash='',handlers={},sessions=new Map(),els={app:{innerHTML:'',addEventListener(){}},'modal-root':{innerHTML:''},toast:{innerHTML:'',classList:{add(){},remove(){}}}};
+ const fetch=async(url,opts)=>{try{if(opts.method==='GET'){maintain(d,id);return {json:async()=>project(d,id,sessionHash)}}let {action,payload}=JSON.parse(opts.body);let result={};if(['signup','login','master-login','logout'].includes(action)){result=await authCommand(d,action,payload,env,'mock-client-'+(id||payload.nick),sessionHash);id=result.id;if(result.token)sessionHash=await digest(result.token);if(result.clearCookie)sessionHash=''}else result=await command(d,id,action,payload,{sessionHash});maintain(d,id);d.revision++;return {json:async()=>({...project(d,id,sessionHash),message:result?.message,goto:result?.goto})}}catch(e){return {json:async()=>({...project(d,id,sessionHash),error:e.message})}}};
+ let ctx=vm.createContext({console,crypto:webcrypto,TextEncoder,Uint8Array,atob,btoa,Intl,Date,Math,structuredClone,fetch,URL,localStorage:{getItem(){throw Error('localStorage must not be used')},setItem(){throw Error('localStorage must not be used')}},sessionStorage:{getItem(){return null},setItem(){},removeItem(){}},document:{getElementById:n=>els[n]||null,querySelector:()=>null,addEventListener(n,f){(handlers[n]??=[]).push(f)},activeElement:null,visibilityState:'visible'},window:{addEventListener(){}},setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},FormData:class{constructor(f){return Object.entries(f.values)}},assert,handlers});vm.runInContext(code,ctx);return x=>vm.runInContext(x,ctx)
 }
 test('production app renders and uses server sessions and game state',async()=>{let d=freshState(),a=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));a("assert(app.innerHTML.includes('회원가입'));assert(!app.innerHTML.includes('마스터 체험'))");await a("liveRequest('signup',{nick:'프로필A',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");let id=a('getSession()');assert(id);a("assert(app.innerHTML.includes('승인 대기 중'))");await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");await master("liveRequest('alias',{id:"+JSON.stringify(id)+",alias:'달빛',approve:true},true)");await a("liveFetch(null,true)");a("assert(app.innerHTML.includes('미니게임'));assert(!app.innerHTML.includes('미리보기 설정'));assert(!app.innerHTML.includes('데모 상대와 체험'));openBlockGame(read(),currentUser(read()));assert(page==='blockgame')");await a("liveRequest('solo-start',{game:'blocks'},true)");a("assert.equal(blockSession.status,'playing');assert.equal(blockSession.piece.cells.length,4)");await a("liveSoloAction('blocks','hold')");a("assert(blockSession.holdUsed)");await a("liveSoloAction('blocks','finish',{},true)");a("assert.equal(blockSession.status,'finished');navTo('home');assert.equal(page,'home');openPvpLobby('omok');assert(app.innerHTML.includes('대결 상대 찾기'))");await a("liveRequest('pvp-join',{game:'omok'},true)");a("assert(app.innerHTML.includes('상대를 기다리는 중'))");await a("liveRequest('logout',{},true)");a("assert(!getSession());assert(app.innerHTML.includes('로그인'))")})
 
@@ -767,4 +767,51 @@ test('chat identity guessing menu opens nickname list, confirm and private rewar
  a(`liveHandleClick('identity-guess-confirm',{dataset:{roomId:${JSON.stringify(room.id)},nick:'정답🐟'},disabled:false})`);
  await a("liveChain");await new Promise(r=>setTimeout(r,0));
  a(`assert(document.getElementById('modal-root').innerHTML.includes('정답이에요!'));assert(document.getElementById('modal-root').innerHTML.includes('1개 획득'));assert(app.innerHTML.includes('data-action="identity-guess" disabled'));assert(app.innerHTML.includes('성공 ·'));assert.equal(currentChat(read(),getSession()).nicks['guess-peer'],'')`);
+});
+
+test('read receipts render only on sent messages and acknowledge only received messages visible in the selected foreground chat',async()=>{
+ const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'읽는사람',password:'goodpass123',relationship:'없음',position:'M',appeal:'테스트'},true)");
+ const id=a('getSession()');await command(d,'master','alias',{id,alias:'달',approve:true});
+ d.users.push({id:'read-peer',nick:'보낸사람',alias:'별',status:'approved',position:'M'},{id:'read-other',nick:'다른사람',alias:'바다',status:'approved',position:'M'});
+ const {createRoom}=await import('../src/engine.js'),other=createRoom(d,id,'read-other'),room=createRoom(d,id,'read-peer');
+ const t=Date.now();
+ room.messages.push({id:'received-visible',from:'read-peer',text:'현재 화면',time:t},{id:'received-below',from:'read-peer',text:'화면 밖',time:t},{id:'sent-unread',from:id,text:'안 읽은 답장',time:t},{id:'sent-read',from:id,text:'읽은 답장',time:t,readAt:t});
+ other.messages.push({id:'other-msg',from:'read-other',text:'다른 방',time:t});
+ await a("liveFetch(null,{},true)");
+ a(`assert(app.innerHTML.includes('class="msg-read-status is-unread">안읽음'));assert(app.innerHTML.includes('class="msg-read-status is-read">읽음'));assert.equal((app.innerHTML.match(/class="msg-read-status/g)||[]).length,2);assert(app.innerHTML.includes('data-receipt-id="received-visible"'));assert(app.innerHTML.includes('data-receipt-id="received-below"'));`);
+ a(`const originalGet=document.getElementById, readForm={dataset:{roomId:${JSON.stringify(room.id)}}},mockNodes=[
+  {dataset:{receiptId:'received-visible'},getBoundingClientRect:()=>({top:60,bottom:95})},
+  {dataset:{receiptId:'received-below'},getBoundingClientRect:()=>({top:810,bottom:850})},
+  {dataset:{receiptId:'sent-unread'},getBoundingClientRect:()=>({top:100,bottom:130})},
+  {dataset:{receiptId:'other-msg'},getBoundingClientRect:()=>({top:140,bottom:170})}
+ ],mockList={scrollHeight:1000,clientHeight:700,scrollTop:0,getBoundingClientRect:()=>({top:30,bottom:730}),querySelectorAll:()=>mockNodes};document.getElementById=n=>n==='message-form'?readForm:n==='messages'?mockList:originalGet(n);
+ document.visibilityState='hidden';assert(!syncReadReceipts());document.visibilityState='visible';modalOpen=true;assert(!syncReadReceipts());modalOpen=false;
+ page='home';assert(!syncReadReceipts());page='chat';readForm.dataset.roomId=${JSON.stringify(other.id)};assert(!syncReadReceipts());readForm.dataset.roomId=${JSON.stringify(room.id)};assert(syncReadReceipts());`);
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));
+ assert(Number.isFinite(room.messages[0].readAt));assert.equal(room.messages[1].readAt,undefined);assert.equal(room.messages[2].readAt,undefined);assert.equal(other.messages[0].readAt,undefined);
+ a(`assert(!syncReadReceipts());mockNodes[1].getBoundingClientRect=()=>({top:120,bottom:160});assert(syncReadReceipts());`);
+ await a("liveChain");await new Promise(r=>setTimeout(r,0));
+ assert(Number.isFinite(room.messages[1].readAt));assert.equal(other.messages[0].readAt,undefined);
+ a("document.getElementById=originalGet;assert(!syncReadReceipts())");
+});
+
+test('profile opt-in requests permission on tap, subscribes the current browser and disables it; notification routes to the right room',async()=>{
+ const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'알림테스트',password:'goodpass123',relationship:'없음',position:'M',appeal:'테스트'},true)");
+ const id=a('getSession()');await command(d,'master','alias',{id,alias:'달',approve:true});
+ const peer={id:'push-client-peer',nick:'상대방',alias:'별',status:'approved',position:'M'};d.users.push(peer);
+ const {createRoom}=await import('../src/engine.js'),room=createRoom(d,id,peer.id);
+ await a("liveFetch(null,{},true)");
+ const P=await import('../src/push.js'),pair=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']),sub={endpoint:'https://fcm.googleapis.com/fcm/send/client-test',keys:{p256dh:P.b64url(await crypto.subtle.exportKey('raw',pair.publicKey)),auth:P.b64url(crypto.getRandomValues(new Uint8Array(16)))}};
+ a(`globalThis.isSecureContext=true;globalThis.PushManager=function(){};let requestCount=0,registered=false,subscription=null;
+ globalThis.Notification={permission:'default',requestPermission(){requestCount++;this.permission='granted';return Promise.resolve('granted')}};
+ const manager={async getSubscription(){return subscription},async subscribe(opts){assert(opts.userVisibleOnly);assert.equal(opts.applicationServerKey.length,65);subscription={options:{applicationServerKey:opts.applicationServerKey},toJSON:()=>(${JSON.stringify(sub)}),unsubscribe:async()=>{subscription=null;return true}};return subscription}};
+ const reg={pushManager:manager};globalThis.navigator={serviceWorker:{register:async(path)=>{assert.equal(path,'/sw.js');registered=true;return reg},ready:Promise.resolve(reg),addEventListener(){}}};
+ page='profile';render();assert(app.innerHTML.includes('새 메시지 알림'));assert(app.innerHTML.includes('알림 켜기'));
+ `);
+ const enable=a("togglePush(true)");a("assert.equal(requestCount,1)");await enable;
+ a("assert(registered);assert(subscription);assert(read().pushEnabled);assert(app.innerHTML.includes('알림 끄기'))");assert(d.pushSubscriptions[id]?.length===1);
+ await a("togglePush(false)");a("assert(!subscription);assert(!read().pushEnabled);assert(app.innerHTML.includes('알림 켜기'))");assert(!d.pushSubscriptions[id]);
+ a(`pendingPushRoom=${JSON.stringify(room.id)};assert(openPendingPushRoom(read()));assert.equal(page,'chat');assert.equal(selectedChatId,${JSON.stringify(room.id)});assert(pushViewingQuery().includes(encodeURIComponent(selectedChatId)));document.visibilityState='hidden';assert.equal(pushViewingQuery(),'');document.visibilityState='visible';modalOpen=true;assert.equal(pushViewingQuery(),'');modalOpen=false`);
 });

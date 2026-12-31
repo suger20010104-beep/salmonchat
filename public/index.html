@@ -4,6 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><meta name="theme-color" content="#09090b">
 <title>연어팅 · 주말 랜덤채팅</title>
 <meta name="application-name" content="연어팅"><meta name="apple-mobile-web-app-title" content="연어팅">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=East+Sea+Dokdo&amp;display=swap&amp;text=%EC%97%B0%EC%96%B4%ED%8C%85" rel="stylesheet">
@@ -484,6 +485,20 @@ html:has(.number-game),body:has(.number-game){overscroll-behavior:none}
 
 
 .msg-time{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+
+.push-panel{display:grid;gap:13px;grid-column:1/-1;min-width:0}
+.push-panel p{margin:0;line-height:1.55}
+.push-example{padding:15px;border-radius:14px;border:1px solid var(--line);background:var(--panel2);color:var(--ink)}
+.push-example>span{float:right;font-size:12px;color:var(--muted)}
+.push-example p{margin:8px 0 0;font-size:15px}
+
+.msg-read-status{font-size:10px;font-weight:700;white-space:nowrap}
+.msg-read-status.is-unread{color:#a2a2a2}
+.msg-read-status.is-read{color:var(--personal-accent-text,var(--accent))}
+html[data-custom-theme] .msg-read-status.is-unread{color:var(--muted)}
+/* Keep both receipt and time readable without adding a row to compact chat. */
+@media(max-width:360px){.chat-shell .chat-messages .msg-time{gap:2px}.chat-shell .chat-messages .msg-edit{padding-inline:2px;min-width:22px}}
+
 .msg-edited{font-size:10px}
 .msg-edit{font:inherit;font-size:11px;font-weight:600;background:transparent;border:0;color:var(--personal-accent-text,var(--accent));padding:0 4px;min-height:24px;min-width:28px;cursor:pointer;white-space:nowrap;touch-action:manipulation}
 .msg-edit:hover{text-decoration:underline}.msg-edit:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-radius:4px}.msg-edit[hidden]{display:none!important}
@@ -506,4 +521,4 @@ html:has(.number-game),body:has(.number-game){overscroll-behavior:none}
 </style></head>
 <body><div id="app"></div><div id="modal-root"></div><div class="toast" id="toast" role="status"></div>
 <div id="live-connection" hidden style="position:fixed;left:0;right:0;bottom:0;z-index:9999;padding:8px;text-align:center;background:#7c304e;color:white;font-size:13px">서버에 연결할 수 없어요. 다시 연결하는 중입니다.</div>
-<script src="/app.js?v=identity-guess-1" defer></script></body></html>
+<script src="/app.js?v=push-notifications-1" defer></script></body></html>

@@ -2,7 +2,7 @@ import {DurableObject} from 'cloudflare:workers';
 import {nextMatchBoundary,nextSwipeBoundary} from './engine.js';
 import {D1Store,initializeD1} from './storage.js';
 import {nextPushBoundary,takeDuePush,sendPush,removeStalePush} from './push.js';
-import {freshState,normalizeState,authenticate,authCommand,command,maintain,project,digest,SESSION_AGE,ApiError} from './service.js';
+import {freshState,normalizeState,authenticate,authCommand,command,maintain,project,digest,SESSION_AGE,ApiError,CHAT_PHOTO_REQUEST_LIMIT,canViewChatPhoto} from './service.js';
 const COOKIE='__Host-salmon_session';
 const json=(body,status=200,headers={})=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff',...headers}});
 function getToken(req){return (req.headers.get('cookie')||'').match(/(?:^|;\s*)__Host-salmon_session=([a-f0-9]{64})(?:;|$)/)?.[1]||''}
@@ -25,7 +25,7 @@ export class SalmonState extends DurableObject{
   this.store=store;this.data=data;
   try{await this.planAlarm()}catch(e){this.data=null;this.store=null;throw e}
  }
- async commit(){await this.planAlarm();await this.store.save(this.data)}
+ async commit(photoWrite=null){await this.planAlarm();await this.store.save(this.data,photoWrite)}
  resetAfterFailure(){this.data=null;this.store=null}
  async planAlarm(){let now=Date.now(),next=Math.min(now+60*60*1000,nextMatchBoundary(now),nextSwipeBoundary(this.data,now),nextPushBoundary(this.data));for(let r of this.data.rooms){if(!r.ended)next=Math.min(next,r.expires);else if(!r.purged)next=Math.min(next,r.ended+12*3600000)}for(let m of this.data.pvp.matches)if(m.status==='playing')next=Math.min(next,Math.max(...Object.values(m.seen))+90000);let at=Math.max(Date.now()+100,next);let old=await this.ctx.storage.getAlarm();if(old===null||old>at||old<=Date.now())await this.ctx.storage.setAlarm(at)}
  serial(fn){const p=this.tail.then(fn,fn);this.tail=p.catch(()=>{});return p}
@@ -49,35 +49,45 @@ export class SalmonState extends DurableObject{
   if(batch.jobs.length)this.ctx.waitUntil(this.deliverPushJobs(batch.jobs,structuredClone(this.data.pushKeys)).catch(()=>{}));
  }catch(e){this.resetAfterFailure();throw e}})}
  fetch(req){return this.serial(async()=>{try{await this.ensureLoaded();return await this.handle(req)}catch(e){this.resetAfterFailure();console.error('Salmon storage/request failed',e);return json({error:'서버 저장소 처리 중 오류가 발생했어요. 잠시 뒤 다시 시도해 주세요.'},503)}})}
- async handle(req){let url=new URL(req.url),d=this.data,token=getToken(req),hash=token?await digest(token):'',id=authenticate(d,hash);let dirty=maintain(d,id);let responseHeaders={},message='',goto,error=null;
+ async handle(req){let url=new URL(req.url),d=this.data,token=getToken(req),hash=token?await digest(token):'',id=authenticate(d,hash);let dirty=maintain(d,id);let responseHeaders={},message='',goto,error=null,photoWrite=null;
   if(url.pathname==='/api/state'&&req.method==='GET'){
    this.recordChatPresence(d,id,url.searchParams.get('view'));
    if(dirty){d.revision++;await this.commit()}
    const since=url.searchParams.get('since'),as=url.searchParams.get('as');if(since!==null&&Number(since)===d.revision&&as===(id||''))return json({unchanged:true,id:id||null,revision:d.revision,serverNow:Date.now()});
    return json(project(d,id,hash))
   }
+  if(url.pathname==='/api/photo'&&req.method==='GET'){
+   if(dirty){d.revision++;await this.commit()}
+   const room=url.searchParams.get('room'),photo=url.searchParams.get('id');
+   if(!canViewChatPhoto(d,id,room,photo))return json({error:'사진을 볼 수 없어요.'},404);
+   const data=await this.store.getPhoto(photo);
+   if(!data)return json({error:'사진을 찾을 수 없어요.'},404);
+   return new Response(Uint8Array.from(atob(data),c=>c.charCodeAt(0)),{headers:{'content-type':'image/jpeg','cache-control':'private, no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'same-origin','referrer-policy':'no-referrer','content-disposition':'inline'}});
+  }
   if(url.pathname!=='/api/action'||req.method!=='POST'){if(dirty){d.revision++;await this.commit()}return json({error:'Not found'},404)}
   try{
-   let raw=await req.text();if(raw.length>18000)throw new ApiError('요청이 너무 커요.',413);let input;try{input=JSON.parse(raw)}catch{throw new ApiError('올바르지 않은 요청이에요.')}
-   const action=input?.action,payload=input?.payload??{};if(typeof action!=='string'||!payload||typeof payload!=='object'||Array.isArray(payload))throw new ApiError('요청을 확인해 주세요.');
+   let reader=req.body?.getReader(),decoder=new TextDecoder(),raw='',size=0;
+   if(reader)try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>CHAT_PHOTO_REQUEST_LIMIT){await reader.cancel();throw new ApiError('요청이 너무 커요.',413)}raw+=decoder.decode(value,{stream:true})}raw+=decoder.decode()}finally{reader.releaseLock()}
+   let input;try{input=JSON.parse(raw)}catch{throw new ApiError('올바르지 않은 요청이에요.')}
+   const action=input?.action,payload=input?.payload??{};if(action!=='message-photo'&&raw.length>18000)throw new ApiError('요청이 너무 커요.',413);if(typeof action!=='string'||!payload||typeof payload!=='object'||Array.isArray(payload))throw new ApiError('요청을 확인해 주세요.');
    // Limit bursts from each session. Authentication attempts also have a persistent IP/nickname limiter.
    const rk=id||req.headers.get('cf-connecting-ip')||'unknown',t=Date.now();let rl=this.rate.get(rk);if(!rl||t-rl.start>10000){rl={start:t,count:0};this.rate.set(rk,rl)}if(++rl.count>180)throw new ApiError('요청이 너무 많아요. 잠시 기다려 주세요.',429);
    if(this.rate.size>1000)for(let [k,v] of this.rate)if(t-v.start>10000)this.rate.delete(k);
    if(authActions.has(action)){if(id&&action!=='logout')throw new ApiError('먼저 로그아웃해 주세요.',409);dirty=true;const a=await authCommand(d,action,payload,this.env,req.headers.get('cf-connecting-ip')||'unknown',hash);id=a.id;message=a.message;if(a.token){hash=await digest(a.token);responseHeaders['set-cookie']=cookie(a.token,SESSION_AGE/1000)}if(a.clearCookie)responseHeaders['set-cookie']=cookie('',0)}
-   else{if(!id)throw new ApiError('로그인이 필요해요.',401);const r=await command(d,id,action,payload,{sessionHash:hash});message=r?.message||'';goto=r?.goto;dirty=true}
+   else{if(!id)throw new ApiError('로그인이 필요해요.',401);const r=await command(d,id,action,payload,{sessionHash:hash});message=r?.message||'';goto=r?.goto;photoWrite=r?.photoWrite||null;dirty=true}
    dirty=maintain(d,id)||dirty
   }catch(e){if(!(e instanceof ApiError))throw e;error=e}
   // Commit separately from business errors: a failed D1 write must never
   // trigger a second save, return a success cookie, or expose uncommitted data.
-  if(dirty){d.revision++;await this.commit()}
+  if(dirty){d.revision++;await this.commit(photoWrite)}
   if(error)return json({...project(d,id,hash),error:error.message},error.status);
   return json({...project(d,id,hash),message,goto},200,responseHeaders)
  }
 }
 export default {async fetch(req,env){let url=new URL(req.url);if(url.pathname.startsWith('/api/')){
- if(req.method==='POST'){const origin=req.headers.get('origin');if(origin!==url.origin||!req.headers.get('content-type')?.includes('application/json'))return json({error:'허용되지 않은 요청'},403);const len=Number(req.headers.get('content-length')||0);if(len>24000)return json({error:'요청이 너무 커요.'},413)}
+ if(req.method==='POST'){const origin=req.headers.get('origin');if(origin!==url.origin||!req.headers.get('content-type')?.includes('application/json'))return json({error:'허용되지 않은 요청'},403);const len=Number(req.headers.get('content-length')||0);if(len>CHAT_PHOTO_REQUEST_LIMIT)return json({error:'요청이 너무 커요.'},413)}
  return env.SALMON_STATE.get(env.SALMON_STATE.idFromName('salmon-main-v1')).fetch(req)
  }
  if(!env.ASSETS)return json({error:'Not found'},404);
- const asset=await env.ASSETS.fetch(req);let headers=new Headers(asset.headers);headers.set('X-Content-Type-Options','nosniff');headers.set('Referrer-Policy','same-origin');headers.set('X-Frame-Options','DENY');headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");return new Response(asset.body,{status:asset.status,statusText:asset.statusText,headers})
+ const asset=await env.ASSETS.fetch(req);let headers=new Headers(asset.headers);headers.set('X-Content-Type-Options','nosniff');headers.set('Referrer-Policy','same-origin');headers.set('X-Frame-Options','DENY');headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'");return new Response(asset.body,{status:asset.status,statusText:asset.statusText,headers})
 }};

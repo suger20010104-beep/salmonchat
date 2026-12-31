@@ -162,3 +162,16 @@ test('D1 retains swipe participant reports and admin-only record deletion withou
   assert.equal(s.rooms.length,2);assert.equal(project(s,'a').state.rooms.length,1);assert(project(s,'a').state.swipe.result.matched);
  }finally{Date.now=old;db.close()}
 });
+
+test('D1 persists animal rerolls and full weekly pair exclusion after chat purge and admin log deletion',async()=>{
+ const db=new LocalD1(),old=Date.now;
+ try{
+  const repo=new D1Store(db);await repo.load();let s=freshState();
+  s.users=[{id:'a',nick:'실명A',alias:'이전A',status:'approved',position:'M'},{id:'b',nick:'실명B',alias:'이전B',status:'approved',position:'M'}];
+  Date.now=()=>Date.parse('2027-01-01T01:00:00+09:00');const r=E.createRoom(s,'a','b');E.endRoom(s,r,Date.now()+10,'나가기');Date.now=()=>Date.parse('2027-01-03T01:00:00+09:00');
+  maintain(s);assert(r.purged);await command(s,'master','match-result-delete',{roomId:r.id});await command(s,'master','alias-bulk');await repo.save(s);
+  s=normalizeState(await new D1Store(db).load());assert.equal(new Set(s.users.map(x=>E.aliasAnimal(x.alias))).size,2);assert(s.users.every(x=>E.aliasAnimal(x.alias)));
+  assert(s.matchLogDeleted[r.id]);assert.equal(E.pairExclusionReason(s,'a','b'),'이번 주 이미 매칭된 상대');
+  Date.now=()=>Date.parse('2027-01-04T00:00:00+09:00');assert.equal(E.pairExclusionReason(s,'a','b'),'');
+ }finally{Date.now=old;db.close()}
+});

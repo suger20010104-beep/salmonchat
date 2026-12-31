@@ -184,7 +184,7 @@ test('Sunday chats keep their own exact deadline on Monday and Tuesday, not the 
  }finally{Date.now=original}
 });
 
-test('full 24 hours for a delayed midnight batch; same active pair waits until it can connect without a duplicate',async()=>{
+test('full 24 hours for delayed midnight batch; same pair waits until the next Korean calendar week',async()=>{
  const {d,a,b}=await setup(),original=Date.now;
  try{
   Date.now=()=>kst('2026-12-17T21:00:00');await command(d,a,'match');await command(d,b,'match');
@@ -192,7 +192,10 @@ test('full 24 hours for a delayed midnight batch; same active pair waits until i
   await command(d,'master','question',{text:'질문?',options:['A','B','C']});
   Date.now=()=>kst('2026-12-18T21:00:00');for(const id of [a,b]){await command(d,id,'answer',{question:d.saturdayQuestion.id,date:'2026-12-19',choice:0})}
   Date.now=()=>kst('2026-12-19T00:00:00');maintain(d);assert.equal(d.rooms.length,1);assert.equal(d.queue.length,2);assert.equal(E.active(d,a),old);
-  Date.now=()=>old.expires;maintain(d);let fresh=E.active(d,a);assert.notEqual(fresh.id,old.id);assert.equal(fresh.started,Date.now());assert.equal(fresh.expires,Date.now()+24*E.H);
+  Date.now=()=>old.expires;maintain(d);assert(!E.active(d,a));assert.equal(d.rooms.length,1);assert.equal(d.queue.length,2);
+  Date.now=()=>kst('2026-12-20T00:00:00');maintain(d);await command(d,a,'match');await command(d,b,'match');assert.equal(d.rooms.length,1);assert.equal(d.queue.length,2);
+  Date.now=()=>kst('2026-12-21T00:00:00');maintain(d);assert.equal(E.pairExclusionReason(d,a,b),'');assert.equal(d.queue.length,0);
+  Date.now=()=>kst('2026-12-25T00:00:00');await command(d,a,'match');await command(d,b,'match');let fresh=E.active(d,a);assert.notEqual(fresh.id,old.id);assert.equal(fresh.started,Date.now());assert.equal(fresh.expires,Date.now()+24*E.H);
   await assert.rejects(command(d,a,'message',{roomId:old.id,message:'이전 상대에게 쓴 메시지'}));
   await assert.rejects(command(d,a,'leave',{roomId:old.id}));
   await command(d,a,'message',{roomId:fresh.id,message:'새 대화'});assert.equal(fresh.messages.at(-1).text,'새 대화');

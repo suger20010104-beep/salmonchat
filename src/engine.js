@@ -61,9 +61,21 @@ function graphMatching(graph,seed=null){
  for(let i=0;i<n;i++)if(match[i]<0)augment(i);
  return [...match]
 }
-function activePairExclusions(d,pool){
- const byId=new Map(pool.map((p,i)=>[p.id,i])),blocked=pool.map(()=>new Set());
- for(const r of d.rooms||[]){if(r.ended)continue;const a=byId.get(r.pair[0]),b=byId.get(r.pair[1]);if(a!==undefined&&b!==undefined){blocked[a].add(b);blocked[b].add(a)}}
+function inMatchWeek(r,start,end){return Number.isFinite(r.started)&&r.started>=start&&r.started<end}
+function pairExclusionMap(d,id,t=Date.now()){
+ const start=kstWeekStart(t),end=start+7*DAY,blocked=new Map();
+ for(const r of d.rooms||[]){
+  if(!r.pair.includes(id)||r.ended&&!inMatchWeek(r,start,end))continue;
+  const peer=r.pair.find(p=>p!==id);if(!peer)continue;
+  if(!r.ended)blocked.set(peer,'이미 연결된 상대');
+  else if(!blocked.has(peer))blocked.set(peer,'이번 주 이미 매칭된 상대')
+ }
+ return blocked
+}
+function pairExclusionReason(d,a,b,t=Date.now()){return pairExclusionMap(d,a,t).get(b)||''}
+function activePairExclusions(d,pool,t=Date.now()){
+ const byId=new Map(pool.map((p,i)=>[p.id,i])),blocked=pool.map(()=>new Set()),start=kstWeekStart(t),end=start+7*DAY;
+ for(const r of d.rooms||[]){if(r.ended&&!inMatchWeek(r,start,end))continue;const a=byId.get(r.pair[0]),b=byId.get(r.pair[1]);if(a!==undefined&&b!==undefined){blocked[a].add(b);blocked[b].add(a)}}
  return blocked
 }
 function positionPairsWithExclusions(pool,blocked){
@@ -84,13 +96,13 @@ function positionPairsWithExclusions(pool,blocked){
  }
  return pairs(best)
 }
-function positionPairs(d,ids,random=Math.random){
+function positionPairs(d,ids,random=Math.random,t=Date.now()){
  let pool=ids.map(id=>({id,p:normalizePosition(user(d,id)?.position)})).filter(x=>x.p),pairs=[];
  for(let i=pool.length-1;i>0;i--){let j=Math.floor(random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]]}
  // Random order within each priority tier; do not delay or disturb an
  // existing connection to wait for a possible future priority member.
  pool.sort((a,b)=>Number(priorityPosition(b.p))-Number(priorityPosition(a.p)));
- const blocked=activePairExclusions(d,pool);if(blocked.some(x=>x.size))return positionPairsWithExclusions(pool,blocked);
+ const blocked=activePairExclusions(d,pool,t);if(blocked.some(x=>x.size))return positionPairsWithExclusions(pool,blocked);
  while(pool.length>=2){
   const n=pool.length,t=pool.filter(x=>x.p==='T').length,b=pool.filter(x=>x.p==='B').length,pri=pool.filter(x=>priorityPosition(x.p)).length;
   const goal=maxPositionPairs(n,t,b),priorityGoal=Math.min(pri,2*goal);
@@ -226,11 +238,11 @@ function settleSwipeRound(d,t){
  const joined=new Set(r.joined||[]);
  if(t<deadline){
   // Priority: compatible mutual -> compatible one-way -> compatible random
-  // -> unrestricted random. Only an existing active pair stays forbidden.
+  // -> random across positions/answers. Active and same-week pairs are always forbidden.
   const pool=[...joined].filter(id=>voters.includes(id)&&!pendingPriority(d,id)).map(id=>({id,p:normalizePosition(user(d,id).position)}));
   for(let i=pool.length-1;i>0;i--){let j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]]}
   pool.sort((a,b)=>Number(priorityPosition(b.p))-Number(priorityPosition(a.p)));
-  const liked=(a,b)=>r.votes[a]?.[index.get(b)]==='R',blocked=activePairExclusions(d,pool);
+  const liked=(a,b)=>r.votes[a]?.[index.get(b)]==='R',blocked=activePairExclusions(d,pool,t);
   const saturday=isSaturday(d,r.end),answers=pool.map(p=>saturday?satAnswer(d,p.id,r.end):null);
   const compatible=(i,j)=>compatiblePositions(pool[i].p,pool[j].p)&&(!saturday||answers[i]!==null&&answers[i]===answers[j]);
   const allowed=(i,j)=>i!==j&&!blocked[i].has(j);
@@ -290,12 +302,47 @@ function processMatching(d,t=Date.now()){
  let scheduled=!!d.queueBatchPending,start=t;
  if(d.queueBatchPending){d.queueBatchPending=false;changed=true}
  let groups=new Map();for(let id of d.queue){if(activeInSlot(d,id,w.slot))continue;let key=isSaturday(d,t)?satAnswer(d,id,t):'all';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(id)}
- for(const group of groups.values())for(const [a,b] of positionPairs(d,group)){let room=createRoom(d,a,b,'random',start);room.matchMode=scheduled?'scheduled':'live';room.matchSlot=w.slot;changed=true}
+ for(const group of groups.values())for(const [a,b] of positionPairs(d,group,Math.random,t)){let room=createRoom(d,a,b,'random',start);room.matchMode=scheduled?'scheduled':'live';room.matchSlot=w.slot;changed=true}
  return changed
 }
 function enqueueMatch(d,id,t=Date.now()){let w=matchWindow(t);if(!canQueue(d,id,w,t))return false;if(d.queueSlot!==w.slot){d.queue=[];d.queueSlot=w.slot;d.queueBatchPending=w.phase==='pre'}if(!d.queue.includes(id))d.queue.push(id);return true}
 
 const user=(d,id)=>d.users.find(u=>u.id===id);
+// Animal names are reserved by species/name, not by the complete nickname.
+// Common and cute options are preferred; the extended pool covers the 300-account limit.
+const COMMON_ALIAS_ANIMALS=`용 수달 고양이 강아지 토끼 여우 늑대 사슴 곰 호랑이 사자 판다 코알라 기린 코끼리 얼룩말 하마 코뿔소 캥거루 다람쥐 햄스터 고슴도치 너구리 레서판다 원숭이 고릴라 침팬지 오랑우탄 나무늘보 카피바라 미어캣 알파카 라마 양 염소 소 말 당나귀 돼지 멧돼지 물소 낙타 치타 표범 재규어 퓨마 스라소니 하이에나 자칼 족제비 담비 오소리 스컹크 몽구스 두더지 박쥐 날다람쥐 비버 마멋 프레리도그 친칠라 웜뱃 쿼카 타조 펭귄 부엉이 올빼미 독수리 매 송골매 참새 까치 까마귀 비둘기 백조 오리 거위 병아리 공작 앵무새 홍학 두루미 해오라기 제비 딱따구리 물총새 벌새 키위 해달 물개 바다사자 바다코끼리 고래 돌고래 범고래 상어 가오리 해마 문어 오징어 해파리 불가사리 게 가재 새우 조개 달팽이 거북이 악어 도마뱀 카멜레온 이구아나 뱀 개구리 도롱뇽 연어 금붕어 잉어 복어 나비 꿀벌 무당벌레 반딧불이 잠자리 개미 토끼박쥐`.split(/\s+/);
+const EXTRA_ALIAS_ANIMALS=`북극곰 불곰 반달가슴곰 안경곰 말레이곰 북극여우 사막여우 코요테 아프리카들개 마눌고양이 서벌 카라칼 삵 오셀롯 눈표범 구름표범 사향고양이 수리부엉이 유럽지빠귀 물까치 어치 찌르레기 직박구리 박새 곤줄박이 동고비 오목눈이 멧새 멧비둘기 노랑턱멧새 동박새 쏙독새 때까치 꾀꼬리 후투티 종다리 파랑새 뻐꾸기 칼새 할미새 굴뚝새 솔새 솔부엉이 소쩍새 황조롱이 참매 새매 수리 흰꼬리수리 콘도르 황새 왜가리 백로 따오기 저어새 펠리컨 가마우지 갈매기 제비갈매기 알바트로스 슴새 퍼핀 도요새 물떼새 논병아리 뿔논병아리 뜸부기 쇠물닭 검은머리물떼새 댕기물떼새 따개비 청둥오리 원앙 홍머리오리 흰뺨검둥오리 기러기 쇠기러기 가창오리 고니 흑고니 꿩 메추라기 자고새 금계 큰부리새 코뿔새 잉꼬 모란앵무 왕관앵무 회색앵무 잣까마귀 카카포 에뮤 화식조 레아 코카투 오색딱따구리 청딱따구리 물수리 흰기러기 순록 무스 고라니 노루 말사슴 영양 가젤 임팔라 오릭스 누 검은영양 겜스 산양 무플론 아이벡스 비쿠냐 과나코 야크 들소 아메리카들소 봉고 오카피 아르마딜로 천산갑 개미핥기 땅돼지 바늘두더지 오리너구리 주머니쥐 태즈메이니아데빌 주머니하늘다람쥐 반디쿠트 코주부원숭이 맨드릴 바분 긴팔원숭이 일본원숭이 여우원숭이 아이아이 황금원숭이 마모셋 타마린 안경원숭이 기니피그 데구 저빌 피카 레밍 포큐파인 황금두더지 땃쥐 사향쥐 툰드라늑대 붉은늑대 회색물범 점박이물범 코끼리물범 바다표범 듀공 매너티 향유고래 혹등고래 대왕고래 밍크고래 일각고래 벨루가 큰돌고래 참돌고래 쇠돌고래 강돌고래 바다거북 붉은귀거북 장수거북 자라 육지거북 늑대거북 비단뱀 보아뱀 코브라 살무사 방울뱀 능구렁이 유혈목이 무자치 구렁이 아나콘다 게코 왕도마뱀 아홀로틀 청개구리 황소개구리 두꺼비 맹꽁이 무당개구리 황금개구리 산개구리 옆새우 소라 전복 굴 홍합 가리비 바지락 대합 우렁이 민달팽이 해삼 성게 갯지렁이 갑오징어 한치 꼴뚜기 낙지 주꾸미 앵무조개 투구게 꽃게 대게 소라게 집게 바닷가재 크릴 멍게 말미잘 산호 해면 청새치 참치 참돔 감성돔 광어 우럭 갈치 고등어 꽁치 멸치 정어리 청어 방어 농어 숭어 송어 산천어 열목어 미꾸라지 메기 쏘가리 빠가사리 피라미 붕어 구피 베타 네온테트라 제브라피시 디스커스 엔젤피시 흰동가리 나비고기 쥐치 퉁돔 뱀장어 붕장어 곰치 귀상어 백상아리 고래상어 청상아리 톱상어 철갑상어 만타가오리 전기가오리 홍어 아귀 심해아귀 날치 복섬 해룡 장수풍뎅이 사슴벌레 하늘소 풍뎅이 꽃무지 딱정벌레 메뚜기 여치 귀뚜라미 방아깨비 사마귀 매미 물방개 소금쟁이 물장군 장구애비 거미 타란툴라 전갈 지네 노래기 공벌레 쥐며느리 물벼룩 호랑나비 제비나비 배추흰나비 제왕나비 모시나비 박각시 누에 나방 누에나방 말벌 호박벌 뒤영벌 왕잠자리 실잠자리 장수말벌 하루살이 강도래 날도래 풀잠자리 개미귀신 쇠똥구리 뿔소라 해치 봉황 유니콘 그리핀`.split(/\s+/);
+const ALIAS_ANIMALS=Object.freeze([...new Set([...COMMON_ALIAS_ANIMALS,...EXTRA_ALIAS_ANIMALS])]);
+const ALIAS_ACTIONS=Object.freeze(`뽀뽀하는|수박 먹는|낮잠 자는|별 세는|하품하는|춤추는|노래하는|편지 쓰는|딸기 먹는|복숭아 먹는|쿠키 굽는|달 구경하는|책 읽는|산책하는|꿈꾸는|고개 갸웃하는|윙크하는|풍선 부는|모자 쓰는|이불 덮는|커피 마시는|차 마시는|꽃 심는|비눗방울 부는|구름 세는|피크닉 하는|눈사람 만드는|별빛 보는|파도 타는|그림 그리는|젤리 먹는|귤 까는|자장가 부르는|기지개 켜는|인사하는|우산 쓰는|눈웃음 짓는|수영하는|간식 먹는|햇볕 쬐는|리본 묶는|바람 쐬는|딸랑이 흔드는|종이접기 하는|선물 포장하는|케이크 먹는|기타 치는|달빛 산책하는|수다 떠는|하트 보내는|빙글 도는|차분히 쉬는|콧노래하는|요리하는|보물 찾는|사진 찍는|뜨개질하는|숨바꼭질 하는|꽃 구경하는|아이스크림 먹는`.split('|'));
+const ALIAS_ANIMAL_SET=new Set(ALIAS_ANIMALS);
+function aliasAnimal(name){const last=String(name||'').trim().split(/\s+/).at(-1);return ALIAS_ANIMAL_SET.has(last)?last:null}
+function aliasAvailable(d,name,id){
+ const animal=aliasAnimal(name),fold=name.trim().toLowerCase();
+ return !d.users.some(u=>u.id!==id&&(String(u.alias||'').trim().toLowerCase()===fold||animal&&aliasAnimal(u.alias)===animal))
+}
+function chooseAnimal(pool,previous,random){
+ const free=pool.filter(a=>a!==previous),common=free.filter(a=>COMMON_ALIAS_ANIMALS.includes(a)),choices=common.length?common:free;
+ return choices.length?choices[Math.floor(random()*choices.length)]:null
+}
+function makeAnimalAlias(animal,random){return ALIAS_ACTIONS[Math.floor(random()*ALIAS_ACTIONS.length)]+' '+animal}
+function generateAnimalAlias(d,id=null,random=Math.random){
+ const blocked=new Set(d.users.filter(u=>u.id!==id).map(u=>aliasAnimal(u.alias)).filter(Boolean));
+ const previous=aliasAnimal(user(d,id)?.alias),animal=chooseAnimal(ALIAS_ANIMALS.filter(a=>!blocked.has(a)),previous,random);
+ return animal?makeAnimalAlias(animal,random):null
+}
+function setMemberAlias(d,member,alias){member.alias=alias;for(const r of activeRooms(d,member.id)){r.aliases??={};r.aliases[member.id]=alias}}
+function renameAllAnimalAliases(d,random=Math.random){
+ const members=d.users.filter(u=>!u.demoBot),reserved=new Set(d.users.filter(u=>u.demoBot).map(u=>aliasAnimal(u.alias)).filter(Boolean));
+ const pool=ALIAS_ANIMALS.filter(a=>!reserved.has(a)),plan=[];
+ // Plan everyone first, then commit: no partial rename on exhausted capacity.
+ for(const u of members){
+  const animal=chooseAnimal(pool,aliasAnimal(u.alias),random);if(!animal)return null;
+  pool.splice(pool.indexOf(animal),1);plan.push([u,makeAnimalAlias(animal,random)])
+ }
+ for(const [u,alias] of plan)setMemberAlias(d,u,alias);
+ return plan.length
+}
+
 const active=(d,id)=>d.rooms.find(r=>!r.ended&&r.pair.includes(id));
 const activeRooms=(d,id)=>d.rooms.filter(r=>!r.ended&&r.pair.includes(id));
 const opposite=(r,id)=>r.pair.find(x=>x!==id);
@@ -353,7 +400,7 @@ const colorRGB=x=>[1,3,5].map(i=>parseInt(x.slice(i,i+2),16));
 const rgbHex=rgb=>'#'+rgb.map(x=>Math.max(0,Math.min(255,Math.round(x))).toString(16).padStart(2,'0')).join('');
 function endRoom(d,r,at,reason){if(r.ended)return;refundPendingChatTickets(d,r);r.ended=at;r.endReason=reason;/* An ending room does not cancel a valid reservation for the next midnight. */}
 function clean(d,t=now(d)){let changed=false;for(const r of d.rooms){if(!r.ended&&t>=r.expires){endRoom(d,r,r.expires,'시간 종료');changed=true}if(r.ended&&t>=r.ended+12*H&&!r.purged){r.messages=[];r.purged=true;changed=true}}return changed}
-function createRoom(d,a,b,kind='random',t=now(d)){let r={id:uid(),kind,pair:[a,b],started:t,expires:t+24*H,extended:false,extend:[],extensionRequest:null,reveal:{requester:null,accepted:false},identityChecks:{},ended:null,messages:[],purged:false,aliases:{[a]:user(d,a).alias,[b]:user(d,b).alias},nicks:{[a]:user(d,a).nick,[b]:user(d,b).nick}};if(isSaturday(d,t)&&sameSaturdayAnswer(d,a,b,t)){r.saturday={date:nextSaturdayDate(d,t),questionId:d.saturdayQuestion.id,choice:satAnswer(d,a,t)};r.messages.push({system:true,text:'토요일 질문에 같은 답변을 선택해 연결된 대화입니다.',time:t})}if(kind==='designated')r.messages.push({system:true,text:'매칭 상대 지정권으로 연결된 대화입니다.',time:t});if(kind==='swipe')r.messages.push({system:true,text:'스와이핑 이벤트에서 서로 좋아요를 선택해 연결된 대화입니다.',time:t});if(kind==='priority')r.messages.push({system:true,text:'마스터 우선 매칭으로 연결된 대화입니다.',time:t});if(b==='bot')r.messages.push({from:b,text:'안녕하세요! 편하게 이야기 나눠요.',time:t});r.matchSlot=roomMatchSlot(r);d.rooms.push(r);if(d.queueSlot==null||d.queueSlot===r.matchSlot)d.queue=d.queue.filter(id=>id!==a&&id!==b);return r}
+function createRoom(d,a,b,kind='random',t=now(d)){const blocked=pairExclusionReason(d,a,b,t);if(a===b||blocked)throw new Error(blocked||'같은 회원끼리 매칭할 수 없어요.');let r={id:uid(),kind,pair:[a,b],started:t,expires:t+24*H,extended:false,extend:[],extensionRequest:null,reveal:{requester:null,accepted:false},identityChecks:{},ended:null,messages:[],purged:false,aliases:{[a]:user(d,a).alias,[b]:user(d,b).alias},nicks:{[a]:user(d,a).nick,[b]:user(d,b).nick}};if(isSaturday(d,t)&&sameSaturdayAnswer(d,a,b,t)){r.saturday={date:nextSaturdayDate(d,t),questionId:d.saturdayQuestion.id,choice:satAnswer(d,a,t)};r.messages.push({system:true,text:'토요일 질문에 같은 답변을 선택해 연결된 대화입니다.',time:t})}if(kind==='designated')r.messages.push({system:true,text:'매칭 상대 지정권으로 연결된 대화입니다.',time:t});if(kind==='swipe')r.messages.push({system:true,text:'스와이핑 이벤트에서 서로 좋아요를 선택해 연결된 대화입니다.',time:t});if(kind==='priority')r.messages.push({system:true,text:'마스터 우선 매칭으로 연결된 대화입니다.',time:t});if(b==='bot')r.messages.push({from:b,text:'안녕하세요! 편하게 이야기 나눠요.',time:t});r.matchSlot=roomMatchSlot(r);d.rooms.push(r);if(d.queueSlot==null||d.queueSlot===r.matchSlot)d.queue=d.queue.filter(id=>id!==a&&id!==b);return r}
 function peerName(r,id){const peer=opposite(r,id);return hasIdentityAccess(r,id)?r.nicks[peer]:r.aliases[peer]||'익명 상대'}
 function hasIdentityAccess(r,id){return !!(r?.reveal?.accepted||r?.identityChecks?.[id]?.status==='accepted')}
 function identityRequest(r,id){const q=r?.identityChecks?.[id];return q?.status==='pending'?q:null}
@@ -373,10 +420,10 @@ function totalGifts(d,id){return Object.keys(GIFT_TYPES).reduce((sum,type)=>sum+
 function pendingPriority(d,id){return (d.priorityRequests||[]).find(x=>x.userId===id&&x.status==='pending')}
 function giftChange(d,id,type,delta,action,t=now(d)){let bag=d.gifts[id]||(d.gifts[id]={});bag[type]=countGift(d,id,type)+delta;d.giftLogs.unshift({id:uid(),userId:id,nick:user(d,id)?.nick||'탈퇴 회원',type,delta,action,time:t})}
 function grantGift(d,t,type,qty){if(t.status!=='approved'||t.demoBot||!GIFT_TYPES[type]||!Number.isInteger(qty)||qty<1||qty>99)return false;giftChange(d,t.id,type,qty,'지급');return true}
-function selectionStatus(d,x,allowPriority,requesterId){if(requesterId&&activeRooms(d,requesterId).some(r=>r.pair.includes(x.id)))return '이미 연결된 상대';if(!allowPriority&&pendingPriority(d,x.id))return '우선 매칭 대기';if(requesterId&&!compatiblePositions(user(d,requesterId)?.position,x.position))return '포지션 불일치';if(requesterId&&isSaturday(d)){if(!saturdayEligible(d,x.id)||!saturdayEligible(d,requesterId))return '질문 미응답';if(!sameSaturdayAnswer(d,requesterId,x.id))return '답변 불일치'}return ''}
+function selectionStatus(d,x,allowPriority,requesterId){const repeat=requesterId&&pairExclusionReason(d,requesterId,x.id);if(repeat)return repeat;if(!allowPriority&&pendingPriority(d,x.id))return '우선 매칭 대기';if(requesterId&&!compatiblePositions(user(d,requesterId)?.position,x.position))return '포지션 불일치';if(requesterId&&isSaturday(d)){if(!saturdayEligible(d,x.id)||!saturdayEligible(d,requesterId))return '질문 미응답';if(!sameSaturdayAnswer(d,requesterId,x.id))return '답변 불일치'}return ''}
 function canUseDesignated(d,u){return u?.status==='approved'&&!!normalizePosition(u.position)&&!active(d,u.id)&&!pendingPriority(d,u.id)&&countGift(d,u.id,'designated')>0&&open(d)&&saturdayEligible(d,u.id)}
 function approvedOthers(d,id){return d.users.filter(x=>x.id!==id&&x.status==='approved'&&!x.demoBot)}
-function validPriority(d,requestId,targetId){let q=d.priorityRequests.find(x=>x.id===requestId&&x.status==='pending'),u=q&&user(d,q.userId),t=user(d,targetId);return u&&t&&u.id!==t.id&&!u.demoBot&&!t.demoBot&&u.status==='approved'&&t.status==='approved'&&!active(d,u.id)&&compatiblePositions(u.position,t.position)&&sameSaturdayAnswer(d,u.id,t.id)?{q,u,t}:null}
+function validPriority(d,requestId,targetId){let q=d.priorityRequests.find(x=>x.id===requestId&&x.status==='pending'),u=q&&user(d,q.userId),t=user(d,targetId);return u&&t&&u.id!==t.id&&!u.demoBot&&!t.demoBot&&u.status==='approved'&&t.status==='approved'&&!active(d,u.id)&&compatiblePositions(u.position,t.position)&&sameSaturdayAnswer(d,u.id,t.id)&&!pairExclusionReason(d,u.id,t.id)?{q,u,t}:null}
 function isSaturday(d,t=now(d)){let k=new Date(t+9*H),day=k.getUTCDay(),hour=k.getUTCHours();return (day===5&&hour>=21)||(day===6&&hour<21)}
 function nextSaturdayDate(d,t=now(d)){return new Date(t+((6-dayIdx(t)+7)%7)*DAY+9*H).toISOString().slice(0,10)}
 function saturdayKey(d,t=now(d)){return d.saturdayQuestion?`${nextSaturdayDate(d,t)}|${d.saturdayQuestion.id}`:null}
@@ -611,7 +658,7 @@ function initial(){return {version:1,clockOffset:0,dayMode:'real',users:[],rooms
 function settleMiniGameReward(d,userId,gameId,roundId,result){let u=user(d,userId),g=MINI_GAMES.find(x=>x.id===gameId);if(!u||u.demoBot||u.status!=='approved'||!g||typeof roundId!=='string'||!roundId.trim()||roundId.length>128)return {ok:false,reason:'invalid'};let coins=calculateGameReward(gameId,result);if(coins===null)return {ok:false,reason:'invalid_result'};if(d.miniGameResults.some(x=>x.userId===userId&&x.gameId===gameId&&x.roundId===roundId))return {ok:false,reason:'already_paid'};let bonusCoins=tileBonusReward(g.reward,result),value=g.reward.metric==='win'?result.won:result[g.reward.metric],detail=g.name+(g.reward.difficultyRewards?' · '+g.reward.difficultyRewards.find(x=>x[0]===result.difficulty)[1]:'')+' · '+(g.reward.metric==='win'?(value?'승리':'미승리'):coinFmt(value)+g.reward.unit)+(bonusCoins?' · 2048 타일 달성 +'+bonusCoins+'코인':'');if(coins&&!coinChange(d,userId,coins,'미니게임 보상',detail))return {ok:false,reason:'wallet_error'};d.miniGameResults.push({id:uid(),userId,gameId,roundId,metric:g.reward.metric,value,coins,...(g.reward.difficultyRewards?{difficulty:result.difficulty}:{}),...(g.reward.tileBonus?{highest:result.highest??0,bonusCoins}:{}),finishedAt:now(d)});return {ok:true,coins,balance:coinBalance(d,userId),...(g.reward.tileBonus?{bonusCoins}: {})}}
 function pvpSettle(d,m){if(m.status!=='finished'||m.settled)return false;let changed=false;for(let id of m.players){if(!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id))continue;let won=m.winner===id,coins=won?PVP_REWARD:0;if(coins&&!coinChange(d,id,coins,'미니게임 보상',MINI_GAMES.find(x=>x.id===m.game).name+' · 유저 대결 승리'))continue;d.miniGameResults.push({id:uid(),userId:id,gameId:m.game,roundId:m.id,mode:'pvp',metric:'win',value:won,coins,finishedAt:now(d)});changed=true}m.settled=m.players.every(id=>!pvpEligible(d,id)||d.miniGameResults.some(r=>r.userId===id&&r.gameId===m.game&&r.roundId===m.id));return changed||m.settled}
 
-export {swipeSchedule,swipeDateStart,nextSwipeBoundary,swipeProjection,swipeVote,swipeEnrollment,swipeNoticeAck,ensureSwipeRound,settleSwipeRound,POSITIONS,normalizePosition,priorityPosition,compatiblePositions,positionPairs,H,uid,now,dayIdx,open,matchWindow,nextMatchBoundary,canQueue,roomMatchSlot,activeInSlot,processMatching,enqueueMatch,DAILY_GAME_LIMIT,GAMEPASS_EXTRA,ATTENDANCE_REWARD,kstDate,dailyUsage,dailyLimit,consumeDaily,useGamePass,claimAttendance,user,active,activeRooms,opposite,GIFT_TYPES,DEFAULT_COIN_PRICES,DEFAULT_THEME,THEME_ROLES,PERSONAL_FONTS,DIFFICULTY_REWARDS,MINI_GAMES,BLOCK_COLS,BLOCK_ROWS,BLOCK_SHAPE_VERSION,NUMBER_SIZE,SPIDER_COLUMNS,OMOK_SIZE,PVP_TARGET,PVP_REWARD,PVP_TIMEOUT,initial,settleMiniGameReward,pvpSettle,endRoom,clean,createRoom,peerName,hasIdentityAccess,identityRequest,pendingExtension,canRequestIdentity,canRequestExtension,refundChatTicket,refundPendingChatTickets,requestIdentity,acceptReveal,declineIdentity,extendRoom,declineExtension,addNote,countGift,totalGifts,pendingPriority,giftChange,grantGift,selectionStatus,canUseDesignated,approvedOthers,validPriority,isSaturday,nextSaturdayDate,saturdayKey,saturdayAnswers,satAnswer,saturdayEligible,sameSaturdayAnswer,getPersonalTheme,luminance,contrastRatio,themeError,gameMaxReward,calculateGameReward,coinBalance,coinChange,coinPrice,WEEKLY_ITEM_LIMIT,kstWeekStart,weeklyPurchases,emptyBlockRow,newBlockState,blockRandom,blockBag,blockBounds,blockFits,placeBlockKind,spawnBlock,holdBlock,shiftBlock,rotateBlock,blockDropDistance,clearBlockRows,lockBlock,blockGravity,newNumberState,mergeNumberLine,numberCoordinates,numberCanMove,numberSpawn,applyNumberMove,newSpiderState,spiderDeck,spiderInitialize,spiderRun,spiderCanMove,spiderReveal,spiderCollect,spiderWon,spiderSnapshot,spiderRemember,spiderAfterAction,applySpiderMove,applySpiderDeal,applySpiderUndo,findSpiderHint,newOmokState,omokIn,omokLineWin,omokCandidates,omokPotential,omokRank,omokWithStone,omokChooseAI,applyOmokStone,pvpEligible,pvpActiveMatch,pvpOther,pvpFinish,newPvpMatch,pvpPruneQueue,pvpJoinState,pvpLeaveState,pvpDecideBlocks,pvpAdvanceBlocks,pvpApplyBlock,pvpApplyOmok,pvpTouch};
+export {ALIAS_ANIMALS,ALIAS_ACTIONS,aliasAnimal,aliasAvailable,generateAnimalAlias,setMemberAlias,renameAllAnimalAliases,pairExclusionMap,pairExclusionReason,swipeSchedule,swipeDateStart,nextSwipeBoundary,swipeProjection,swipeVote,swipeEnrollment,swipeNoticeAck,ensureSwipeRound,settleSwipeRound,POSITIONS,normalizePosition,priorityPosition,compatiblePositions,positionPairs,H,uid,now,dayIdx,open,matchWindow,nextMatchBoundary,canQueue,roomMatchSlot,activeInSlot,processMatching,enqueueMatch,DAILY_GAME_LIMIT,GAMEPASS_EXTRA,ATTENDANCE_REWARD,kstDate,dailyUsage,dailyLimit,consumeDaily,useGamePass,claimAttendance,user,active,activeRooms,opposite,GIFT_TYPES,DEFAULT_COIN_PRICES,DEFAULT_THEME,THEME_ROLES,PERSONAL_FONTS,DIFFICULTY_REWARDS,MINI_GAMES,BLOCK_COLS,BLOCK_ROWS,BLOCK_SHAPE_VERSION,NUMBER_SIZE,SPIDER_COLUMNS,OMOK_SIZE,PVP_TARGET,PVP_REWARD,PVP_TIMEOUT,initial,settleMiniGameReward,pvpSettle,endRoom,clean,createRoom,peerName,hasIdentityAccess,identityRequest,pendingExtension,canRequestIdentity,canRequestExtension,refundChatTicket,refundPendingChatTickets,requestIdentity,acceptReveal,declineIdentity,extendRoom,declineExtension,addNote,countGift,totalGifts,pendingPriority,giftChange,grantGift,selectionStatus,canUseDesignated,approvedOthers,validPriority,isSaturday,nextSaturdayDate,saturdayKey,saturdayAnswers,satAnswer,saturdayEligible,sameSaturdayAnswer,getPersonalTheme,luminance,contrastRatio,themeError,gameMaxReward,calculateGameReward,coinBalance,coinChange,coinPrice,WEEKLY_ITEM_LIMIT,kstWeekStart,weeklyPurchases,emptyBlockRow,newBlockState,blockRandom,blockBag,blockBounds,blockFits,placeBlockKind,spawnBlock,holdBlock,shiftBlock,rotateBlock,blockDropDistance,clearBlockRows,lockBlock,blockGravity,newNumberState,mergeNumberLine,numberCoordinates,numberCanMove,numberSpawn,applyNumberMove,newSpiderState,spiderDeck,spiderInitialize,spiderRun,spiderCanMove,spiderReveal,spiderCollect,spiderWon,spiderSnapshot,spiderRemember,spiderAfterAction,applySpiderMove,applySpiderDeal,applySpiderUndo,findSpiderHint,newOmokState,omokIn,omokLineWin,omokCandidates,omokPotential,omokRank,omokWithStone,omokChooseAI,applyOmokStone,pvpEligible,pvpActiveMatch,pvpOther,pvpFinish,newPvpMatch,pvpPruneQueue,pvpJoinState,pvpLeaveState,pvpDecideBlocks,pvpAdvanceBlocks,pvpApplyBlock,pvpApplyOmok,pvpTouch};
 
 // Original minefield and Sudoku puzzles. Only the server stores hidden answers.
 const MINE_LEVELS={1:[9,10],2:[12,24],4:[16,40]};

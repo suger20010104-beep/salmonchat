@@ -87,7 +87,7 @@ test('login, signup, password-reset fields allow four characters and avatars pre
  assert(avatar('👩🏽‍🚀').includes('>👩🏽‍🚀</div>'));
  passwordDialog({id:'a',nick:'🐟'},true);
  assert(document.getElementById('modal-root').innerHTML.includes('minlength="4"'));
- aliasDialog({id:'a',nick:'연'},true);
+ aliasDialog({id:'a',nick:'연',alias:'🐟'},false);
  assert(document.getElementById('modal-root').innerHTML.includes('minlength="1"'));
  assert(document.getElementById('modal-root').innerHTML.includes('🐟'));
  `);
@@ -860,4 +860,33 @@ test('public APK lives in the static Pages output and has download-specific head
  assert.match(headers,/\/downloads\/salmonchat\.apk\s+Content-Type: application\/vnd\.android\.package-archive\s+Content-Disposition: attachment; filename="salmonchat\.apk"\s+Cache-Control: no-cache/);
  assert.deepEqual(routes.include,['/api/*']);
  assert.match(code,/APP_INSTALL_APK='\/downloads\/salmonchat\.apk'/);
+});
+
+test('master approval no longer requires typing a name; bulk action confirms and rerolls all accounts through server',async()=>{
+ const d=freshState(),a=client(d);
+ await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");
+ d.users.push({id:'pending-animal',nick:'새 회원',alias:'',status:'pending',position:'M',relationship:'없음',appeal:'소개',created:Date.now()},{id:'old-animal',nick:'기존',alias:'별빛',status:'approved',position:'M',relationship:'없음',appeal:'소개',created:Date.now()});
+ await a("liveFetch(null,{},true)");a("page='members';render();assert(app.innerHTML.includes('일괄 수정하기'));aliasDialog(user(read(),'pending-animal'),true);assert(!document.getElementById('modal-root').innerHTML.includes('alias-form'));assert(document.getElementById('modal-root').innerHTML.includes('alias-auto-approve'));assert(liveHandleClick('alias-auto-approve',{dataset:{id:'pending-animal'}}))");
+ await new Promise(r=>setTimeout(r,20));assert.equal(d.users[0].status,'approved');const oldAliases=d.users.map(u=>u.alias);
+ a("assert(liveHandleClick('alias-bulk',{dataset:{}}));assert(document.getElementById('modal-root').innerHTML.includes('승인 대기 포함'));assert(liveHandleClick('alias-bulk-confirm',{dataset:{}}))");
+ await new Promise(r=>setTimeout(r,20));assert(d.users.every((u,i)=>u.alias!==oldAliases[i]));
+ a("assert(!modalOpen);assert(app.innerHTML.includes('일괄 수정하기'))");
+});
+test('designated and master priority picker displays the weekly exclusion from scoped server projection',async()=>{
+ const d=freshState(),a=client(d);await new Promise(r=>setTimeout(r,5));
+ a(`const p={id:'p',nick:'마스터요청자',position:'M',status:'approved'},x={id:'x',alias:'수박 먹는 수달',nick:'상대',position:'M',status:'approved',matchBlocked:'이번 주 이미 매칭된 상대'},state={...initial(),users:[p,x],rooms:[]};assert.equal(selectionStatus(state,x,false,p.id),'이번 주 이미 매칭된 상대');assert(pickerCard(state,x,false,'',p.id).includes('이번 주 이미 매칭된 상대'));assert(pickerCard(state,x,false,'',p.id).includes('disabled'));delete x.matchBlocked;state.priorityRequests=[{id:'q',userId:'p',status:'pending',matchBlockedTargets:{x:'이번 주 이미 매칭된 상대'}}];assert.equal(selectionStatus(state,x,true,p.id),'이번 주 이미 매칭된 상대');assert.equal(validPriority(state,'q','x'),null)`);
+});
+
+test('chat composer has a photo picker; confirmed image is sent as its own message, enlarged and not text-editable',async()=>{
+ const d=freshState(),a=client(d);
+ await new Promise(r=>setTimeout(r,5));
+ await a("liveRequest('signup',{nick:'사진보내기',password:'1234',relationship:'없음',position:'M',appeal:'소개'})");
+ const id=a('getSession()');d.users.find(u=>u.id===id).status='approved';d.users.push({id:'photo-peer',nick:'상대',alias:'수박 먹는 수달',status:'approved',position:'M',relationship:'없음',appeal:'소개'});
+ const Engine=await import('../src/engine.js');const room=Engine.createRoom(d,id,'photo-peer');await a("liveFetch(null,{},true)");a("page='chat';render();assert(app.innerHTML.includes('data-action=\"chat-photo-pick\"'));assert(app.innerHTML.includes('aria-label=\"사진 첨부하기\"'))");
+ const fixture=fs.readFileSync(new URL('./photo.test.js',import.meta.url),'utf8').match(/const JPEG='([^']+)'/)[1];
+ await a(`prepareChatPhoto=async()=>({data:'data:image/jpeg;base64,${fixture}',base64:'${fixture}'});selectedChatPhoto({files:[{size:500,type:'image/jpeg'}],dataset:{roomId:'${room.id}',owner:getSession()},value:'test.jpg'})`);
+ a("assert(modalOpen);assert(document.getElementById('modal-root').innerHTML.includes('사진 보내기'));assert(document.getElementById('modal-root').innerHTML.includes('보낼 사진 미리보기'))");
+ assert.equal(room.messages.length,0);await a("sendChatPhoto()");assert.equal(room.messages.length,1);const m=room.messages[0];assert(m.photo);
+ a(`assert(!modalOpen);assert(app.innerHTML.includes('chat-photo-thumb'));assert(app.innerHTML.includes('/api/photo?room='));assert(!canEditChatMessage(currentChat(read(),getSession()),getSession(),currentChat(read(),getSession()).messages[0],Date.now()));viewChatPhoto('${room.id}','${m.id}');assert(document.getElementById('modal-root').innerHTML.includes('사진 보기'));assert(document.getElementById('modal-root').innerHTML.includes('chat-photo-full'));closeModal()`);
 });

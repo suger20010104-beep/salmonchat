@@ -8,6 +8,14 @@ export const SCHEMA_SQL=`CREATE TABLE IF NOT EXISTS ${TABLE} (
   value TEXT NOT NULL,
   PRIMARY KEY (record, part)
 ) WITHOUT ROWID`;
+const PHOTO_TABLE='salmon_chat_photos_v1';
+export const PHOTO_SCHEMA_SQL=`CREATE TABLE IF NOT EXISTS ${PHOTO_TABLE} (id TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID`;
+function photoReferences(d){
+ const ids=new Set(),collect=r=>{for(const m of r.messages||[])if(m.photo?.id)ids.add(m.photo.id)};
+ for(const r of d.rooms||[])if(!r.purged)collect(r);
+ for(const list of Object.values(d.saves||{}))for(const r of list)collect(r);
+ return ids
+}
 const ROOT='[]', CHUNK=40000, PAGE=64;
 const key=path=>JSON.stringify(path);
 function chunks(json){
@@ -62,9 +70,10 @@ export function equivalentState(a,b){
   return true
 }
 export class D1Store{
-  constructor(db){if(!db)throw new Error('D1 DB binding is missing');this.db=db;this.previous=null}
+  constructor(db){if(!db)throw new Error('D1 DB binding is missing');this.db=db;this.previous=null;this.previousPhotos=new Set()}
   async load(){
     await this.db.prepare(SCHEMA_SQL).run();
+    await this.db.prepare(PHOTO_SCHEMA_SQL).run();
     const rows=new Map();let after='',part=-1;
     while(true){
       const {results}=await this.db.prepare(`SELECT record,part,value FROM ${TABLE} WHERE (record,part)>(?,?) ORDER BY record,part LIMIT ?`).bind(after,part,PAGE).all();
@@ -76,9 +85,10 @@ export class D1Store{
       if(results.length<PAGE)break
     }
     const decoded=rows.size?decodeState(rows):null;
-    this.previous=rows;return decoded
+    this.previous=rows;this.previousPhotos=photoReferences(decoded||{});return decoded
   }
-  async save(data){
+  async getPhoto(id){const {results}=await this.db.prepare(`SELECT data FROM ${PHOTO_TABLE} WHERE id=?`).bind(id).all();return results[0]?.data||null}
+  async save(data,photoWrite=null){
     if(!this.previous)throw new Error('D1 store has not loaded');
     const next=encodeState(data),steps=[];
     const upsert=`INSERT INTO ${TABLE}(record,part,value) VALUES (?,?,?) ON CONFLICT(record,part) DO UPDATE SET value=excluded.value`;
@@ -89,8 +99,18 @@ export class D1Store{
       if(old.length>parts.length)steps.push(this.db.prepare(remove).bind(k,parts.length))
     }
     for(const k of this.previous.keys())if(!next.has(k))steps.push(this.db.prepare(remove).bind(k,0));
+    const photos=photoReferences(data);
+    // The binary payload and the message reference commit together. Only IDs
+    // are part of the snapshot; images are never read or copied during polls.
+    if(photoWrite){
+      if(!photos.has(photoWrite.id)||this.previousPhotos.has(photoWrite.id))throw new Error('Invalid chat photo reference');
+      steps.push(this.db.prepare(`INSERT INTO ${PHOTO_TABLE}(id,data) VALUES (?,?)`).bind(photoWrite.id,photoWrite.data));
+    }
+    // Batch removal in bounded groups to stay within D1 binding limits.
+    const removed=[...this.previousPhotos].filter(id=>!photos.has(id));
+    for(let i=0;i<removed.length;i+=80){const group=removed.slice(i,i+80);steps.push(this.db.prepare(`DELETE FROM ${PHOTO_TABLE} WHERE id IN (${group.map(()=>'?').join(',')})`).bind(...group))}
     if(steps.length)await this.db.batch(steps);
-    this.previous=next;
+    this.previous=next;this.previousPhotos=photos;
     return steps.length
   }
 }

@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {DatabaseSync} from 'node:sqlite';
+import * as S from '../src/service.js';
+import * as E from '../src/engine.js';
+import {D1Store} from '../src/storage.js';
+import {onRequest} from '../functions/api/[[path]].js';
+const JPEG='/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAMABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDvaKKKo/Qj/9k=';
+const setup=()=>{const d=S.freshState();d.users=['a','b','c','pending'].map(id=>({id,nick:id,alias:id,status:id==='pending'?'pending':'approved',relationship:'없음',position:'M',appeal:'소개'}));return d};
+class LocalD1{constructor(){this.db=new DatabaseSync(':memory:');this.fail=false}prepare(s){const work=(args=[])=>({bind:(...a)=>work(a),run:async()=>this.db.prepare(s).run(...args),all:async()=>({results:this.db.prepare(s).all(...args)}),execute:()=>this.db.prepare(s).run(...args)});return work()}async batch(stmts){this.db.exec('BEGIN');try{for(const s of stmts)s.execute();if(this.fail)throw Error('DB write failed');this.db.exec('COMMIT')}catch(e){this.db.exec('ROLLBACK');throw e}}}
+test('photo JPEG is validated, bounded and stripped of metadata before storage',()=>{
+ const bytes=Buffer.from(JPEG,'base64'),meta=Buffer.from('GPS:private filename');const header=Buffer.from([255,225,0,meta.length+2]);
+ const withMeta=Buffer.concat([bytes.subarray(0,2),header,meta,bytes.subarray(2)]).toString('base64');
+ const clean=S.sanitizeChatPhoto(withMeta);
+ assert.equal(clean.width,16);assert.equal(clean.height,12);
+ assert(!Buffer.from(clean.data,'base64').includes(meta));assert.equal(clean.data,S.sanitizeChatPhoto(JPEG).data);
+ for(const bad of ['abc',Buffer.from('<svg></svg>').toString('base64'),bytes.subarray(0,-2).toString('base64'),Buffer.concat([bytes,Buffer.from('tail')]).toString('base64'),'A'.repeat(S.CHAT_PHOTO_REQUEST_LIMIT)])assert.throws(()=>S.sanitizeChatPhoto(bad),S.ApiError);
+ const oversized=Buffer.from(bytes);const sof=oversized.indexOf(Buffer.from([255,192]));oversized.writeUInt16BE(1281,sof+7);assert.throws(()=>S.sanitizeChatPhoto(oversized.toString('base64')),S.ApiError);
+});
+test('photo messages contain only metadata, authorized recipients can read in active/recent/saved rooms, photo cannot be edited',async()=>{
+ const d=setup(),r=E.createRoom(d,'a','b'),at=Date.now();
+ for(const outsider of ['c','master','pending'])await assert.rejects(S.command(d,outsider,'message-photo',{roomId:r.id,image:JPEG}));
+ const out=await S.command(d,'a','message-photo',{roomId:r.id,image:JPEG}),m=r.messages.at(-1),p=m.photo.id;
+ assert.equal(out.photoWrite.id,p);assert.equal(m.text,'');assert.equal(m.photo.width,16);
+ for(const id of ['a','b'])assert(S.canViewChatPhoto(d,id,r.id,p));
+ for(const id of [null,'c','master','pending'])assert(!S.canViewChatPhoto(d,id,r.id,p));
+ assert(!S.canViewChatPhoto(d,'a','wrong-room',p));
+ assert(!JSON.stringify(S.project(d,'a')).includes(out.photoWrite.data));
+ assert.equal(S.project(d,'b').state.rooms[0].messages.at(-1).photo.id,p);
+ assert.equal(S.project(d,'master').state.rooms[0].messages.length,0);
+ await assert.rejects(S.command(d,'a','message-edit',{roomId:r.id,messageId:m.id,message:'changed'}),/사진/);
+ await S.command(d,'b','message-read',{roomId:r.id,messageIds:[m.id]});assert(Number.isFinite(m.readAt));
+ await assert.rejects(S.command(d,'a','message-photo',{roomId:r.id,image:JPEG}),/천천히/);
+ E.endRoom(d,r,at+1,'종료');assert(S.canViewChatPhoto(d,'b',r.id,p));
+ await S.command(d,'a','save-room',{id:r.id});
+ E.clean(d,at+12*E.H+2);assert(!S.canViewChatPhoto(d,'b',r.id,p));assert(S.canViewChatPhoto(d,'a',r.id,p));
+ await S.command(d,'a','unsave',{id:r.id});assert(!S.canViewChatPhoto(d,'a',r.id,p));
+});
+test('photo payload and metadata are atomically committed in D1; saved references preserve binary and final removal deletes it',async()=>{
+ const db=new LocalD1();try{
+  const repo=new D1Store(db);await repo.load();const d=setup(),r=E.createRoom(d,'a','b');await repo.save(d);
+  const out=await S.command(d,'a','message-photo',{roomId:r.id,image:JPEG}),p=out.photoWrite.id;
+  db.fail=true;await assert.rejects(repo.save(d,out.photoWrite),/DB write failed/);
+  const recovered=new D1Store(db);const before=await recovered.load();assert.equal(before.rooms[0].messages.length,0);assert.equal(await recovered.getPhoto(p),null);
+  db.fail=false;await recovered.save(d,out.photoWrite);const next=new D1Store(db);const state=await next.load();
+  assert.equal(await next.getPhoto(p),out.photoWrite.data);assert(S.canViewChatPhoto(state,'b',r.id,p));
+  assert(!JSON.stringify(state).includes(out.photoWrite.data));
+  const room=state.rooms[0],ended=Date.now();E.endRoom(state,room,ended,'종료');
+  await S.command(state,'a','save-room',{id:room.id});await S.command(state,'b','save-room',{id:room.id});
+  E.clean(state,ended+12*E.H+1);await next.save(state);assert(await next.getPhoto(p));
+  await S.command(state,'a','unsave',{id:room.id});await next.save(state);assert(await next.getPhoto(p));
+  await S.command(state,'b','unsave',{id:room.id});await next.save(state);assert.equal(await next.getPhoto(p),null);
+ }finally{db.db.close()}
+});
+test('worker photo route authenticates both participants and sends binary without exposing it through JSON or the master',async()=>{
+ const source=fs.readFileSync(new URL('../src/index.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace('export class SalmonState','class SalmonState').replace(/export default \{[\s\S]*$/,'');
+ const context=vm.createContext({DurableObject:class{},Date,Map,Promise,structuredClone,console,URL,Response,Uint8Array,atob,TextDecoder,...S});
+ vm.runInContext(source+'\nglobalThis.Actor=SalmonState;',context);
+ const d=setup(),r=E.createRoom(d,'a','b'),actor=new context.Actor({},{});actor.data=d;
+ const photoMap=new Map();actor.store={getPhoto:async id=>photoMap.get(id)};actor.commit=async p=>{if(p)photoMap.set(p.id,p.data)};
+ const tokens=Object.fromEntries(await Promise.all(['a','b','c','master'].map(async id=>{const token=crypto.randomUUID().replaceAll('-','').repeat(2);d.sessions[await S.digest(token)]={id,expires:Date.now()+E.H};return [id,token]})));
+ const req=(id,path,body)=>new Request('https://salmonchat.pages.dev'+path,{headers:{cookie:'__Host-salmon_session='+tokens[id],...(body?{'content-type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+ const sent=await actor.handle(req('a','/api/action',{action:'message-photo',payload:{roomId:r.id,image:JPEG}}));assert.equal(sent.status,200);const json=await sent.json();const p=r.messages.at(-1).photo.id;assert(!JSON.stringify(json).includes(JPEG));assert(photoMap.has(p));
+ const path='/api/photo?room='+r.id+'&id='+p;
+ for(const id of ['a','b']){const res=await actor.handle(req(id,path));assert.equal(res.status,200);assert.equal(res.headers.get('content-type'),'image/jpeg');assert.match(res.headers.get('cache-control'),/no-store/);assert.equal(Buffer.from(await res.arrayBuffer()).toString('base64'),photoMap.get(p))}
+ for(const id of ['c','master'])assert.equal((await actor.handle(req(id,path))).status,404);
+ const over=await actor.handle(req('a','/api/action',{action:'message',payload:{message:'a'.repeat(19000),roomId:r.id}}));assert.equal(over.status,413);
+});
+test('Pages only proxies authenticated photo path, preserves JPEG and rejects other binary responses',async()=>{
+ const request=new Request('https://salmonchat.pages.dev/api/photo?room=r&id=p'),image=Buffer.from(JPEG,'base64');
+ const env={SALMON_BACKEND:{fetch:async req=>{assert.equal(req,request);return new Response(image,{headers:{'content-type':'image/jpeg','cache-control':'private, no-store'}})}}};
+ const res=await onRequest({request,env});assert.equal(res.status,200);assert.deepEqual(Buffer.from(await res.arrayBuffer()),image);
+ const bad=await onRequest({request:new Request('https://salmonchat.pages.dev/api/state'),env:{SALMON_BACKEND:{fetch:async()=>new Response(image,{headers:{'content-type':'image/jpeg'}})}}});assert.equal(bad.status,502);
+ const post=await onRequest({request:new Request(request.url,{method:'POST'}),env});assert.equal(post.status,405);
+});

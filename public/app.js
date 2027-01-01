@@ -45,7 +45,7 @@ const POSITIONS=['T','M','B','TM','BM'];
 function normalizePosition(v){let p=typeof v==='string'?v.trim().toUpperCase():'';return POSITIONS.includes(p)?p:''}
 function compatiblePositions(a,b){a=normalizePosition(a);b=normalizePosition(b);return !!a&&!!b&&!(a===b&&(a==='T'||a==='B'))}
 function bioFields(u={}){return `${formField('애인 유무','relationship','예: 없음 / 있음',u.relationship||'','text','required maxlength="30"')}${formField('포지션','position','T / M / B / TM / BM',normalizePosition(u.position)||u.position||'','text','required maxlength="2" pattern="(?:[TtBb][Mm]?|[Mm])" autocapitalize="characters" autocomplete="off" title="T, M, B, TM, BM 중 하나 (대소문자 무관)"')}<div class="field"><label for="f-appeal">어필 한 줄</label><textarea id="f-appeal" name="appeal" required maxlength="150" placeholder="나를 소개하는 짧은 문장">${E(u.appeal||'')}</textarea></div>`}
-function renderAuth(d){const signup=authTab==='signup';const master=authTab==='master';return `<main class="auth screen"><section class="auth-hero">${brand()}<div class="hero-copy"><span data-auth-gate>${matchingBadge(d)}</span><h1>주말의 끝,<br><span>새로운 인연을 만나.</span></h1><p>목·금·토 오후 9시부터 사전 신청. 금·토·일 자정부터 오전 9시까지 실시간으로 익명 대화를 연결해요.</p></div><div class="orbit"><i class="orbit-ring"></i><i class="orbit-ring r2"></i><i class="orbit-ring r3"></i><span class="orb a">${I('chat')}</span><span class="orb b">${I('spark')}</span><span class="orb c"></span></div><div class="hero-bottom">${I('clock')} 24시간 대화 <span>·</span> ${I('shield')} 동의 기반 정체 확인</div></section><section class="auth-card"><div class="auth-brand-mobile">${brand()}</div><h2>${master?'마스터 로그인':signup?'회원가입':'어서 오세요'}</h2><p class="muted intro">${master?'마스터 전용 계정입니다.':signup?'가입 신청 후 마스터의 승인을 기다려 주세요.':'가입한 닉네임과 비밀번호로 모든 기기에서 로그인할 수 있어요.'}</p><div class="auth-tabs"><button class="${!signup&&!master?'active':''}" data-action="auth-login">로그인</button><button class="${signup?'active':''}" data-action="auth-signup">회원가입</button><button class="${master?'active':''}" data-action="auth-master">마스터</button></div><form id="${signup?'signup-form':master?'master-form':'login-form'}" class="form">${formField(signup?'가입 닉네임':'아이디 (가입 닉네임)','nick',master?'마스터 아이디':signup?'예: 연, 🐟 (1글자부터 가능)':'가입 닉네임 입력',master?'master':'','text','required minlength="1" maxlength="30" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"')}${formField('비밀번호','password',signup?'4자 이상 입력':'비밀번호 입력','','password','required minlength="4" maxlength="'+(master?256:80)+'" autocomplete="'+(signup?'new-password':'current-password')+'" autocapitalize="none" autocorrect="off" spellcheck="false"')}${signup?bioFields():''}<div class="status-error" id="form-error" role="alert"></div><button class="btn primary full" type="submit">${signup?'가입 신청하기':master?'마스터 로그인':'로그인'} ${I('arrow')}</button></form>${button('앱 설치 안내','app-install-open','ghost app-install-auth','logo')}</section></main>`}
+function renderAuth(d){const signup=authTab==='signup';const master=authTab==='master';return `<main class="auth screen"><section class="auth-hero">${brand()}<div class="hero-copy"><span data-auth-gate>${matchingBadge(d)}</span><h1>주말의 끝,<br><span>새로운 인연을 만나.</span></h1><p>목·금·토 오후 9시부터 사전 신청. 금·토·일 자정부터 오전 9시까지 실시간으로 익명 대화를 연결해요.</p></div><div class="orbit"><i class="orbit-ring"></i><i class="orbit-ring r2"></i><i class="orbit-ring r3"></i><span class="orb a">${I('chat')}</span><span class="orb b">${I('spark')}</span><span class="orb c"></span></div><div class="hero-bottom">${I('clock')} 24시간 대화 <span>·</span> ${I('shield')} 동의 기반 정체 확인</div></section><section class="auth-card"><div class="auth-brand-mobile">${brand()}</div><h2>${master?'마스터 로그인':signup?'회원가입':'어서 오세요'}</h2><p class="muted intro">${master?'마스터 전용 계정입니다.':signup?'가입 신청 후 마스터의 승인을 기다려 주세요.':'가입한 닉네임과 비밀번호로 모든 기기에서 로그인할 수 있어요.'}</p><div class="auth-tabs"><button class="${!signup&&!master?'active':''}" data-action="auth-login">로그인</button><button class="${signup?'active':''}" data-action="auth-signup">회원가입</button><button class="${master?'active':''}" data-action="auth-master">마스터</button></div><form id="${signup?'signup-form':master?'master-form':'login-form'}" class="form">${formField(signup?'가입 닉네임':'아이디 (가입 닉네임)','nick',master?'마스터 아이디':signup?'예: 연, 🐟 (1글자부터 가능)':'가입 닉네임 입력',master?'master':'','text','required minlength="1" maxlength="30" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"')}${formField('비밀번호','password',signup?'4자 이상 입력':'비밀번호 입력','','password','required minlength="4" maxlength="'+(master?256:80)+'" autocomplete="'+(signup?'new-password':'current-password')+'" autocapitalize="none" autocorrect="off" spellcheck="false"')}${signup?bioFields():''}<div class="status-error" id="form-error" role="alert"></div><button class="btn primary full" type="submit">${signup?'가입 신청하기':master?'마스터 로그인':'로그인'} ${I('arrow')}</button></form></section></main>`}
 function navItems(master,u,d){if(master)return [['home','home','개요'],['members','users','가입자 관리',d.users.filter(x=>!x.demoBot&&x.status==='pending').length],['gifts','gift','선물 관리',d.priorityRequests.filter(x=>x.status==='pending').length],['questions','question','토요일 질문'],['board','board','익명 게시판'],['logs','log','매칭 결과']];if(u?.status!=='approved')return [['home','home','승인 현황'],['profile','user','내 프로필']];return [['home','home','홈'],['chat','chat','대화방',activeRooms(d,u.id).length],['board','board','익명 게시판'],['history','archive','대화 보관함'],['gifts','gift','선물함',totalGifts(d,u.id)],['profile','user','내 프로필']]}
 function navHtml(items,mobile=false){return items.map(([p,icon,label,count])=>`<button data-action="nav" data-page="${p}" class="${page===p?'active':''}" ${page===p?'aria-current="page"':''}>${I(icon)}<span>${label}</span>${!mobile&&count?`<span class="count">${count}</span>`:''}</button>`).join('')}
 function shell(d,u,content){const master=isMaster(),items=navItems(master,u,d), name=master?'마스터':u.nick,chatActive=page==='chat'&&!master&&!!active(d,u.id);return `<div class="shell ${chatActive?'chat-shell':['blockgame','numbergame','spidergame','omokgame','minesgame','sudokugame','pvpgame'].includes(page)?'block-game-shell':''}"><aside class="side">${brand()}<div><div class="nav-section">${master?'관리 메뉴':'메뉴'}</div><nav class="nav">${navHtml(items)}</nav></div><div class="side-bottom"><div class="side-foot row">${avatar(name,master?'green':'')}<div class="who"><strong>${E(name)}</strong><small>${master?'관리자':E(u.alias||'승인 대기')}</small></div>${button('','logout','ghost small','exit','aria-label="로그아웃"')}</div></div></aside><main class="main"><header class="topbar"><div class="mobile-logo">${brand()}</div><div class="mobile-slim">${badge(master?'마스터 관리':'주말 랜덤채팅')}</div><div class="right">${page==='swipe'||page==='home'&&swipeJoinedNow(d)?swipeStatusBadge(d):matchingBadge(d)}<button class="btn ghost small" data-action="logout" aria-label="로그아웃">${I('exit')}</button></div></header>${content}</main><nav class="mobile-nav" aria-label="모바일 메뉴">${navHtml(items,true)}</nav></div>`}
@@ -277,14 +277,52 @@ function setChatMenu(roomId,focus=false){
  if(toggle){toggle.setAttribute('aria-expanded',String(!!chatMenuRoomId));if(focus)toggle.focus({preventScroll:true})}
 }
 function toggleChatMenu(b){setChatMenu(chatMenuRoomId===b.dataset.roomId?null:b.dataset.roomId)}
-function updateChatViewport(){
- const vv=window.visualViewport,h=vv&&Math.abs(vv.scale-1)<.05?vv.height:window.innerHeight;
- const messages=document.getElementById('messages'),pinned=messages&&messages.scrollHeight-messages.clientHeight-messages.scrollTop<70;
- if(Number.isFinite(h)&&h>0){document.documentElement?.style.setProperty('--chat-viewport-height',Math.round(h)+'px');if(pinned)messages.scrollTop=messages.scrollHeight}
-
+// On iOS the keyboard can both shrink and pan the visual viewport. Keep
+// the chat shell within that visible rectangle, not the layout viewport.
+let chatViewportWidth=0,chatViewportFullHeight=0,chatViewportKey='',chatViewportFrame=0,chatViewportTimers=[];
+function chatViewportBounds(){
+ const vv=window.visualViewport,usable=vv&&Number.isFinite(vv.height)&&vv.height>0&&Math.abs((vv.scale??1)-1)<.05;
+ return {height:usable?vv.height:window.innerHeight,top:usable?Math.max(0,vv.offsetTop||0):0,width:usable?vv.width:window.innerWidth};
 }
-window.visualViewport?.addEventListener('resize',updateChatViewport);
-window.addEventListener('resize',updateChatViewport);
+function updateChatViewport(){
+ const {height,top,width}=chatViewportBounds(),root=document.documentElement;
+ if(!root||!Number.isFinite(height)||height<=0)return;
+ const messages=document.getElementById('messages'),input=document.getElementById('message-input'),focused=!!input&&document.activeElement===input;
+ const w=Math.round(width||window.innerWidth||0),layoutHeight=Number.isFinite(window.innerHeight)?window.innerHeight:height;
+ if(w!==chatViewportWidth){chatViewportWidth=w;chatViewportFullHeight=0}
+ chatViewportFullHeight=Math.max(chatViewportFullHeight,height,layoutHeight);
+ const keyboard=!!messages&&(chatViewportFullHeight-height>120||(focused&&top>70));
+ const h=Math.floor(height),y=Math.round(top),key=h+':'+y+':'+keyboard;
+ if(key===chatViewportKey)return;
+ const pinned=messages&&messages.scrollHeight-messages.clientHeight-messages.scrollTop<70;
+ chatViewportKey=key;
+ root.style?.setProperty('--chat-viewport-height',h+'px');
+ root.style?.setProperty('--chat-viewport-top',y+'px');
+ root.classList?.toggle('chat-keyboard-open',keyboard);
+ // Reflow before restoring the bottom anchor. Do not drag a person who
+ // has scrolled back to read older messages to the newest message.
+ if(pinned)messages.scrollTop=messages.scrollHeight;
+}
+function scheduleChatViewport(){
+ if(!window.requestAnimationFrame){updateChatViewport();return}
+ if(chatViewportFrame)return;
+ chatViewportFrame=window.requestAnimationFrame(()=>{chatViewportFrame=0;updateChatViewport()});
+}
+function settleChatViewport(e){
+ if(e?.target?.id!=='message-input')return;
+ scheduleChatViewport();
+ // Safari sometimes reports the final keyboard geometry only after the
+ // native focus/blur animation; also sample after the transition.
+ for(const id of chatViewportTimers)clearTimeout(id);
+ chatViewportTimers=[80,250,500,800].map(ms=>setTimeout(scheduleChatViewport,ms));
+}
+window.visualViewport?.addEventListener('resize',scheduleChatViewport);
+window.visualViewport?.addEventListener('scroll',scheduleChatViewport);
+window.addEventListener('resize',scheduleChatViewport);
+window.addEventListener('scroll',scheduleChatViewport,{passive:true});
+window.addEventListener('orientationchange',()=>{chatViewportFullHeight=0;scheduleChatViewport()});
+document.addEventListener('focusin',settleChatViewport);
+document.addEventListener('focusout',settleChatViewport);
 updateChatViewport();
 function chatMenuAction(label,detail,action,icon,disabled=false,danger=false){
  return `<button type="button" class="chat-menu-action ${danger?'danger':''}" data-action="${action}" ${disabled?'disabled':''}>${I(icon)}<span><strong>${E(label)}</strong>${detail?`<small>${E(detail)}</small>`:''}</span></button>`
@@ -361,7 +399,7 @@ function pushSupported(){return typeof navigator!=='undefined'&&'serviceWorker' 
 function pushPanel(d,u){
  if(u.status!=='approved')return '';
  const enabled=PUSH_PREVIEW?pushDemoEnabled:!!d.pushEnabled,supported=PUSH_PREVIEW||pushSupported();
- return `<section class="panel push-panel"><div class="spread"><div><h2>새 메시지 알림</h2><p class="subtitle">앱을 닫아도 새 메시지를 알려줘요.</p></div>${badge(enabled?'켜짐':'꺼짐',enabled?'live':'')}</div><p class="muted small">알림에는 상대방의 닉네임과 대화 내용이 표시되지 않아요. 아이폰은 홈 화면에 연어팅을 추가한 뒤 알림을 켜 주세요.</p>${!supported?'<p class="muted tiny">이 브라우저에서는 알림을 지원하지 않아요. 홈 화면에 추가하거나 지원 브라우저에서 열어 주세요.</p>':''}${button(enabled?'알림 끄기':'알림 켜기',enabled?'push-disable':'push-enable',enabled?'full':'primary full','',pushBusy||!supported&&!enabled?'disabled':'')}${PUSH_PREVIEW?button('알림 예시 보기','push-demo','ghost full'):' '}</section>`
+ return `<section class="panel push-panel"><div class="spread"><div><h2>새 메시지 알림</h2><p class="subtitle">앱을 닫아도 새 메시지를 알려줘요.</p></div>${badge(enabled?'켜짐':'꺼짐',enabled?'live':'')}</div><p class="muted small">알림에는 상대방의 닉네임과 대화 내용이 표시되지 않아요. 아이폰은 홈 화면에 연어팅을 추가한 뒤 알림을 켜 주세요.</p>${!supported?'<p class="muted tiny">이 브라우저에서는 알림을 지원하지 않아요. 홈 화면에 추가하거나 지원 브라우저에서 열어 주세요.</p>':''}${button(enabled?'알림 끄기':'알림 켜기',enabled?'push-disable':'push-enable',enabled?'full':'primary full','',pushBusy||!supported&&!enabled?'disabled':'')}${button('설치하기','app-install-open','full','logo')}${PUSH_PREVIEW?button('알림 예시 보기','push-demo','ghost full'):' '}</section>`
 }
 function pushRegistration(){
  if(!pushSupported())return Promise.reject(Error('지원 브라우저 또는 홈 화면에 설치한 앱에서 이용해 주세요.'));
@@ -414,7 +452,7 @@ function pushViewingQuery(){
  return r&&!r.ended&&now(liveState)<r.expires?'view='+encodeURIComponent(r.id):''
 }
 
-const APP_INSTALL_SESSION='salmonchat-app-install-offer-v1',APP_INSTALL_WRAPPER='salmonchat-android-wrapper-v1';
+const APP_INSTALL_SEEN='salmonchat-app-install-offer-v1',APP_INSTALL_WRAPPER='salmonchat-android-wrapper-v1';
 const APP_INSTALL_APK='/downloads/salmonchat.apk';
 let appInstallReady=false,appInstallOffered=false,appInstallWrapper=false,appInstallShowing=false;
 function appInstallPlatform(){
@@ -428,11 +466,22 @@ function isInstalledApp(){
  try{if(navigator.standalone===true||window.matchMedia?.('(display-mode: standalone)').matches||window.matchMedia?.('(display-mode: fullscreen)').matches)return true}catch{}
  return false
 }
+function markAppInstallSeen(){
+ appInstallOffered=true;
+ // A single non-sensitive flag survives refreshes, new tabs and browser restarts.
+ try{localStorage.setItem(APP_INSTALL_SEEN,'1')}catch{}
+ try{sessionStorage.setItem(APP_INSTALL_SEEN,'1')}catch{}
+}
+function hasSeenAppInstall(){
+ if(appInstallOffered)return true;
+ try{if(localStorage.getItem(APP_INSTALL_SEEN)==='1'){appInstallOffered=true;return true}}catch{}
+ // Upgrade a previous session-only dismissal or use it when durable storage is blocked.
+ try{if(sessionStorage.getItem(APP_INSTALL_SEEN)==='1'){markAppInstallSeen();return true}}catch{}
+ return false
+}
 function initAppInstall(){
- try{
-  appInstallOffered=sessionStorage.getItem(APP_INSTALL_SESSION)==='1';
-  appInstallWrapper=sessionStorage.getItem(APP_INSTALL_WRAPPER)==='1';
- }catch{}
+ hasSeenAppInstall();
+ try{appInstallWrapper=sessionStorage.getItem(APP_INSTALL_WRAPPER)==='1'}catch{}
  try{
   const url=new URL(window.location.href);
   // Android launcher supplies a one-tab hint; it is never a login token or server permission.
@@ -442,21 +491,25 @@ function initAppInstall(){
    if(url.searchParams.get('from')==='android-app'){url.searchParams.delete('from');window.history.replaceState(null,'',url.href)}
   }
  }catch{}
- window.addEventListener('appinstalled',()=>{appInstallWrapper=true;if(appInstallShowing)closeModal()})
+ if(isInstalledApp())markAppInstallSeen();
+ window.addEventListener('appinstalled',()=>{appInstallWrapper=true;markAppInstallSeen();if(appInstallShowing)closeModal()});
+ window.addEventListener('storage',e=>{if(e.key===APP_INSTALL_SEEN&&e.newValue==='1')appInstallOffered=true})
 }
 function appInstallPanel(){
- return `<section class="panel app-install-card"><div><h2>연어팅 앱 설치</h2><p class="subtitle">홈 화면에서 바로 연어팅을 열어 보세요.</p></div>${button('앱 설치 안내','app-install-open','full','logo')}</section>`
+ return `<section class="panel app-install-card"><div><h2>연어팅 앱 설치</h2><p class="subtitle">홈 화면에서 바로 연어팅을 열어 보세요.</p></div>${button('설치하기','app-install-open','full','logo')}</section>`
 }
 function showAppInstall(manual=false){
  if(modalOpen)return false;
  const platform=appInstallPlatform();
- if(!manual&&(appInstallOffered||isInstalledApp()||platform==='desktop'&&!PUSH_PREVIEW))return false;
- appInstallOffered=true;
- try{sessionStorage.setItem(APP_INSTALL_SESSION,'1')}catch{}
+ if(!manual){
+  if(isInstalledApp()){markAppInstallSeen();return false}
+  if(hasSeenAppInstall()||platform==='desktop'&&!PUSH_PREVIEW)return false
+ }
+ markAppInstallSeen();
  const android=platform!=='ios',ios=platform!=='android';
  const androidHTML=android?`<div class="app-install-steps"><strong>안드로이드 · 갤럭시</strong>APK를 내려받은 뒤 다운로드한 파일을 열고 설치를 진행해 주세요. 앱 설치는 휴대폰에서 직접 승인해야 해요.</div><a class="btn primary app-install-download" href="${APP_INSTALL_APK}" download="salmonchat.apk">앱 설치하기 (APK 다운로드)</a>`:'';
  const iosHTML=ios?`<div class="app-install-steps"><strong>아이폰 · 아이패드</strong>Safari에서 연어팅을 열고 공유 버튼 → 홈 화면에 추가 → 추가를 눌러 주세요. 아이폰은 APK를 설치할 수 없어요.</div>`:'';
- modal('연어팅 앱을 설치하시겠습니까?',`<div class="app-install-intro"><span class="app-install-icon">${I('logo')}</span><div><strong>연어팅</strong><p>홈 화면에서 바로 접속하고 기존 계정으로 이용할 수 있어요.</p></div></div>${androidHTML}${iosHTML}<div class="app-install-actions">${button(platform==='ios'?'확인':'나중에','modal-close','ghost app-install-later')}</div>`);
+ modal(manual?'연어팅 설치하기':'연어팅 앱을 설치하시겠습니까?',`<div class="app-install-intro"><span class="app-install-icon">${I('logo')}</span><div><strong>연어팅</strong><p>홈 화면에서 바로 접속하고 기존 계정으로 이용할 수 있어요.</p></div></div>${androidHTML}${iosHTML}<div class="app-install-actions">${button(platform==='ios'?'확인':'나중에','modal-close','ghost app-install-later')}</div>`);
  appInstallShowing=true;
  return true
 }
@@ -466,7 +519,7 @@ function maybeAppInstall(){
  return showAppInstall()
 }
 
-function profileMember(d,u){return header('내 프로필','자기소개서는 언제든 수정할 수 있어요.')+`<div class="profile-grid"><section class="panel profile-identity">${avatar(u.nick,'big')}<div class="label">가입 닉네임</div><h2>${E(u.nick)}</h2>${badge(u.status==='approved'?'승인 완료':'승인 대기',u.status==='approved'?'live':'wait')}<div class="alias-card"><div class="label">내 익명 닉네임</div><p>${E(u.alias||'승인 후 부여')}</p></div><p class="small muted tiny">익명 닉네임은 마스터만 변경할 수 있어요.</p>${button('비밀번호 변경','change-password','small','lock')}</section><section class="panel"><h2 style="margin-bottom:17px">자기소개서</h2><form class="form" id="profile-form">${bioFields(u)}<div id="form-error" class="status-error"></div><button type="submit" class="btn primary">변경사항 저장 ${I('check')}</button></form></section>${pushPanel(d,u)}${appInstallPanel()}</div>`}
+function profileMember(d,u){return header('내 프로필','자기소개서는 언제든 수정할 수 있어요.')+`<div class="profile-grid"><section class="panel profile-identity">${avatar(u.nick,'big')}<div class="label">가입 닉네임</div><h2>${E(u.nick)}</h2>${badge(u.status==='approved'?'승인 완료':'승인 대기',u.status==='approved'?'live':'wait')}<div class="alias-card"><div class="label">내 익명 닉네임</div><p>${E(u.alias||'승인 후 부여')}</p></div><p class="small muted tiny">익명 닉네임은 마스터만 변경할 수 있어요.</p>${button('비밀번호 변경','change-password','small','lock')}</section><section class="panel"><h2 style="margin-bottom:17px">자기소개서</h2><form class="form" id="profile-form">${bioFields(u)}<div id="form-error" class="status-error"></div><button type="submit" class="btn primary">변경사항 저장 ${I('check')}</button></form></section>${pushPanel(d,u)}${u.status!=='approved'?appInstallPanel():''}</div>`}
 function adminStats(d){let us=d.users.filter(u=>!u.demoBot);return `<div class="stat-grid"><div class="stat"><span>전체 가입자</span><strong>${us.length}</strong></div><div class="stat"><span>승인 대기</span><strong>${us.filter(u=>u.status==='pending').length}</strong></div><div class="stat"><span>진행 중 매칭</span><strong>${(d.activeMatchCount??d.rooms.filter(r=>!r.ended).length)}</strong></div></div>`}
 function adminHome(d){let waiting=d.users.filter(u=>u.status==='pending'&&!u.demoBot);return header('마스터 대시보드','가입 승인, 선물 지급 및 매칭 기록을 관리합니다.')+adminStats(d)+swipeHomePanel(d,true)+`<div class="dashboard-grid"><section class="panel"><div class="spread"><h2>승인 대기 회원</h2>${button('전체 관리','nav','ghost small','arrow','data-page="members"')}</div><div style="margin-top:15px">${waiting.length?waiting.map(u=>`<div class="archive-row">${avatar(u.nick)}<div class="name"><strong>${E(u.nick)}</strong><p>${E(u.appeal)}</p></div>${button('승인','approve','primary small','check',`data-id="${u.id}"`)}</div>`).join(''):`<div class="empty" style="min-height:135px"><div class="avatar">${I('check')}</div><h3>대기 회원이 없어요.</h3></div>`}</div></section><section class="panel"><h2>서비스 운영 상태</h2><div class="rules">${rule('clock','매칭 운영 시간','목·금·토 21:00~24:00 사전 신청 / 금·토·일 00:00~09:00 실시간 매칭 (KST)')}${rule('users','랜덤 매칭',`${matchWindow(now(d)).phase==='pre'?'사전 신청': '매칭 대기'} ${d.queue.length}명${d.queueSlot?' · '+dateFmt(d.queueSlot)+' 회차':''}`)}${rule('lock','계정 보안','비밀번호 원문은 표시하지 않으며 재설정만 가능')}${rule('archive','대화 보관','종료 12시간 이후 미저장 메시지 삭제')}</div></section></div><div class="section-title"><h2>토요일 질문</h2>${button('질문 관리','nav','ghost small','arrow','data-page="questions"')}</div><section class="panel"><div class="spread"><div><h3>${d.saturdayQuestion?E(d.saturdayQuestion.text):'등록된 질문이 없어요.'}</h3><p class="subtitle">${d.saturdayQuestion?'토요일 매칭 질문 등록 완료':'마스터가 질문과 세 가지 선택지를 등록해 주세요.'}</p></div>${badge(d.saturdayQuestion?'등록 완료':'미등록',d.saturdayQuestion?'live':'wait')}</div></section><div class="section-title"><h2>우선 매칭 요청</h2>${button('선물 관리','nav','ghost small','arrow','data-page="gifts"')}</div>${priorityCards(d)}<div class="section-title"><h2>최근 매칭 기록</h2>${button('전체 결과','nav','ghost small','arrow','data-page="logs"')}</div>${logTable(d,d.rooms.slice(-4).reverse())}`}
 function logTable(d,rooms){return rooms.length?`<div class="table-wrap"><table><thead><tr><th>매칭 일시</th><th>회원 A</th><th>회원 B</th><th>매칭 방식</th><th>상태</th><th>정체 공개</th><th>연장</th></tr></thead><tbody>${rooms.map(r=>`<tr><td>${dateFmt(r.started)}</td><td><strong>${E(r.nicks[r.pair[0]])}</strong><p class="muted tiny">${E(r.aliases[r.pair[0]])}</p></td><td><strong>${E(r.nicks[r.pair[1]])}</strong><p class="muted tiny">${E(r.aliases[r.pair[1]])}</p></td><td>${r.kind==='designated'?'상대 지정':r.kind==='priority'?'우선 매칭':r.kind==='swipe'?'스와이핑 상호 좋아요':r.kind==='swipe-oneway'?'스와이핑 한쪽 좋아요':r.matchMode==='swipe-fallback'?'스와이핑 랜덤 매칭':r.pair.includes('bot')?'데모':r.matchMode==='scheduled'?'자정 자동 매칭':r.matchMode==='live'?'실시간 랜덤':'랜덤'}${r.saturday?'<p class="tiny muted">토요일 질문 매칭</p>':''}</td><td>${r.ended?badge('종료'):badge('진행 중','live')}</td><td>${identityLabel(r)}</td><td>${r.swipeDeadline?'12시간 · 연장 불가':r.extended?'48시간':'24시간'}</td></tr>`).join('')}</tbody></table></div>`:`<section class="panel empty" style="min-height:175px"><div class="avatar">${I('log')}</div><h3>아직 매칭 기록이 없어요.</h3><p class="muted tiny">회원이 매칭되면 이곳에 기록이 남아요.</p></section>`}
@@ -494,7 +547,29 @@ function adminLogs(d){
   return `<section class="panel match-result-group"><div class="spread match-result-heading"><div><h2>${E(g.date)}${g.type==='swipe'?' 시작':''}</h2><p class="subtitle">${g.type==='swipe'&&report?E(dateFmt(report.start))+' ~ '+E(dateFmt(report.end)):'한국시간 매칭 회차'} · 기록 ${rooms.length}쌍</p></div>${canDelete?button('회차 삭제','match-result-delete','danger small','trash',`data-group-key="${E(g.key)}"`):badge('이벤트 진행 중','live')}</div>${g.type==='swipe'?swipeParticipantsPanel(report):''}<div class="match-result-list">${rooms.length?rooms.map(resultPairRow).join(''):'<p class="muted tiny">표시할 매칭 기록이 없어요.</p>'}</div></section>`
  }).join(''):`<section class="panel empty"><div class="avatar">${I('log')}</div><h3>해당 매칭 기록이 없어요.</h3></section>`}</div>`
 }
-function render(){let d=read();if(clean(d))write(d);let sid=getSession(),u=currentUser(d),master=isMaster();if(chatMenuRoomId&&(page!=='chat'||!u||master||currentChat(d,u.id)?.id!==chatMenuRoomId))chatMenuRoomId=null;if(sid&&!master&&!u){setSession(null);sid=null;}applyPersonalization(master?null:u);document.documentElement?.classList?.toggle('number-game-active',!!(sid&&!master&&u?.status==='approved'&&page==='numbergame'));if(!sid){const auth=app.querySelector?.('.auth'),form=auth?.querySelector('form'),nextId=authTab==='signup'?'signup-form':authTab==='master'?'master-form':'login-form';if(form?.id===nextId){const marker=auth.querySelector('[data-auth-gate]');if(marker)marker.innerHTML=matchingBadge(d);maybeAppInstall();return}app.innerHTML=renderAuth(d);maybeAppInstall();return}if(!(page==='swipe'&&(master||u?.status==='approved'))&&!(['blockgame','numbergame','spidergame','omokgame','minesgame','sudokugame','pvpgame'].includes(page)&&!master&&u?.status==='approved')&&!navItems(master,u,d).some(x=>x[0]===page))page='home';rememberChatDraft();const oldMineScroll=captureMineScroll();const oldRoomId=document.getElementById('message-form')?.dataset.roomId;const oldMessages=document.getElementById('messages'),oldScroll=oldMessages?oldMessages.scrollTop:0,nearEnd=oldMessages?oldMessages.scrollHeight-oldMessages.clientHeight-oldScroll<70:true,focused=document.activeElement?.id==='message-input';app.innerHTML=shell(d,u,master?(page==='members'?adminMembers(d):page==='logs'?adminLogs(d):page==='gifts'?adminGifts(d):page==='questions'?adminQuestions(d):page==='swipe'?swipePage(d,true):page==='board'?boardPage(d,true):adminHome(d)):(page==='chat'?chatMember(d,u):page==='swipe'?swipePage(d):page==='board'?boardPage(d,false):page==='history'?historyMember(d,u):page==='profile'?profileMember(d,u):page==='gifts'?memberGifts(d,u):page==='blockgame'?blockGameScreen(d,u):page==='numbergame'?numberGameScreen(d,u):page==='spidergame'?spiderGameScreen(d,u):page==='omokgame'?omokGameScreen(d,u):page==='minesgame'?puzzleScreen(d,u,'mines'):page==='sudokugame'?puzzleScreen(d,u,'sudoku'):page==='pvpgame'?pvpGameScreen(d,u):homeMember(d,u)));restoreMineScroll(oldMineScroll);const newMessages=document.getElementById('messages');const sameRoom=oldRoomId===document.getElementById('message-form')?.dataset.roomId;if(newMessages)newMessages.scrollTop=nearEnd||!sameRoom?newMessages.scrollHeight:oldScroll;if(focused&&sameRoom)document.getElementById('message-input')?.focus({preventScroll:true});if(page==='blockgame')paintBlockGame();if(page==='numbergame')paintNumberGame();lastRenderedSession=sid;lastActiveRoomId=u?currentChat(d,u.id)?.id||null:null;if(!master&&u){maybeSaturdayPrompt(d,u);maybeSwipeNotice(d,u);}maybeAppInstall();syncReadReceipts();}
+// Patch only the received chat UI. Replacing or reparenting the composer
+// interrupts native keyboard selection and Korean IME composition, even when
+// its text value is restored. Leave its original nodes connected at all times.
+function patchActiveChat(markup,form){
+ if(!form?.dataset.roomId||!app.querySelector||!document.createElement)return false;
+ const liveShell=app.querySelector('.chat-shell'),liveChat=liveShell?.querySelector('.chat-page > .chat');
+ if(!liveChat||liveChat.querySelector('#message-form')!==form)return false;
+ const template=document.createElement('template');template.innerHTML=markup;
+ const nextShell=template.content.querySelector('.chat-shell'),nextChat=nextShell?.querySelector('.chat-page > .chat');
+ if(!nextChat||nextChat.dataset.roomId!==form.dataset.roomId||liveChat.dataset.roomId!==form.dataset.roomId||!nextChat.querySelector('#message-form'))return false;
+ const pairs=['.side','.topbar','.mobile-nav'].map(key=>[liveShell.querySelector(key),nextShell.querySelector(key)]);
+ pairs.push([liveChat.querySelector('.chat-header'),nextChat.querySelector('.chat-header')],[liveChat.querySelector('#messages'),nextChat.querySelector('#messages')]);
+ if(pairs.some(([old,fresh])=>!old||!fresh))return false;
+ const oldReq=liveChat.querySelector('.chat-requests'),nextReq=nextChat.querySelector('.chat-requests'),messageList=liveChat.querySelector('#messages');
+ // Only sibling regions change. The live textarea's value, selection, scroll,
+ // keyboard, undo history, pending submit state and composition are untouched.
+ for(const [old,fresh] of pairs)if(old.innerHTML!==fresh.innerHTML)old.innerHTML=fresh.innerHTML;
+ if(oldReq&&nextReq){if(oldReq.innerHTML!==nextReq.innerHTML)oldReq.innerHTML=nextReq.innerHTML}
+ else if(oldReq)oldReq.remove();
+ else if(nextReq)liveChat.insertBefore(nextReq.cloneNode(true),messageList);
+ return true
+}
+function render(){let d=read();if(clean(d))write(d);let sid=getSession(),u=currentUser(d),master=isMaster();if(chatMenuRoomId&&(page!=='chat'||!u||master||currentChat(d,u.id)?.id!==chatMenuRoomId))chatMenuRoomId=null;if(sid&&!master&&!u){setSession(null);sid=null;}applyPersonalization(master?null:u);document.documentElement?.classList?.toggle('number-game-active',!!(sid&&!master&&u?.status==='approved'&&page==='numbergame'));if(!sid){const auth=app.querySelector?.('.auth'),form=auth?.querySelector('form'),nextId=authTab==='signup'?'signup-form':authTab==='master'?'master-form':'login-form';if(form?.id===nextId){const marker=auth.querySelector('[data-auth-gate]');if(marker)marker.innerHTML=matchingBadge(d);maybeAppInstall();return}app.innerHTML=renderAuth(d);updateChatViewport();maybeAppInstall();return}if(!(page==='swipe'&&(master||u?.status==='approved'))&&!(['blockgame','numbergame','spidergame','omokgame','minesgame','sudokugame','pvpgame'].includes(page)&&!master&&u?.status==='approved')&&!navItems(master,u,d).some(x=>x[0]===page))page='home';rememberChatDraft();const oldMineScroll=captureMineScroll();const oldForm=document.getElementById('message-form'),oldRoomId=oldForm?.dataset.roomId,oldInput=document.getElementById('message-input');const oldMessages=document.getElementById('messages'),oldScroll=oldMessages?oldMessages.scrollTop:0,nearEnd=oldMessages?oldMessages.scrollHeight-oldMessages.clientHeight-oldScroll<70:true,focused=!!oldInput&&document.activeElement===oldInput,selection=focused?{start:oldInput.selectionStart,end:oldInput.selectionEnd,direction:oldInput.selectionDirection,scroll:oldInput.scrollTop,value:oldInput.value}:null;const markup=shell(d,u,master?(page==='members'?adminMembers(d):page==='logs'?adminLogs(d):page==='gifts'?adminGifts(d):page==='questions'?adminQuestions(d):page==='swipe'?swipePage(d,true):page==='board'?boardPage(d,true):adminHome(d)):(page==='chat'?chatMember(d,u):page==='swipe'?swipePage(d):page==='board'?boardPage(d,false):page==='history'?historyMember(d,u):page==='profile'?profileMember(d,u):page==='gifts'?memberGifts(d,u):page==='blockgame'?blockGameScreen(d,u):page==='numbergame'?numberGameScreen(d,u):page==='spidergame'?spiderGameScreen(d,u):page==='omokgame'?omokGameScreen(d,u):page==='minesgame'?puzzleScreen(d,u,'mines'):page==='sudokugame'?puzzleScreen(d,u,'sudoku'):page==='pvpgame'?pvpGameScreen(d,u):homeMember(d,u)));const keptChat=page==='chat'&&!master&&sid===lastRenderedSession&&patchActiveChat(markup,oldForm);if(!keptChat)app.innerHTML=markup;updateChatViewport();restoreMineScroll(oldMineScroll);const newMessages=document.getElementById('messages');const sameRoom=oldRoomId===document.getElementById('message-form')?.dataset.roomId;if(newMessages)newMessages.scrollTop=nearEnd||!sameRoom?newMessages.scrollHeight:oldScroll;if(focused&&sameRoom&&!keptChat&&sid===lastRenderedSession){const input=document.getElementById('message-input');if(input){input.focus({preventScroll:true});if(selection&&input.value===selection.value&&Number.isInteger(selection.start)){input.setSelectionRange?.(selection.start,selection.end,selection.direction||'none');input.scrollTop=selection.scroll||0}}}if(page==='blockgame')paintBlockGame();if(page==='numbergame')paintNumberGame();lastRenderedSession=sid;lastActiveRoomId=u?currentChat(d,u.id)?.id||null:null;if(!master&&u){maybeSaturdayPrompt(d,u);maybeSwipeNotice(d,u);}maybeAppInstall();syncReadReceipts();}
 function error(message){const el=document.querySelector('.modal #modal-error')||document.getElementById('form-error');if(el)el.textContent=message;else toast(message)}
 function enter(id){finalizeBeforeAccountChange();shownSaturdayPrompt='';setSession(id);page='home';giftView='inventory';historyTab='recent';authTab='login';search='';typingDraft='';const old=document.getElementById('message-input');if(old)old.value='';closeModal();render()}
 function match(d,u,bot=false){if(!u||u.status!=='approved')return toast('승인된 회원만 매칭할 수 있어요.');if(!open(d))return toast('지금은 매칭 운영 시간이 아니에요.');if(activeInSlot(d,u.id,matchWindow(now(d)).slot))return navTo('chat');if(!saturdayEligible(d,u.id)){if(d.saturdayQuestion)questionPrompt(d,u,true);else toast('마스터의 토요일 질문 등록을 기다려 주세요.');return}if(pendingPriority(d,u.id))return toast('마스터의 우선 매칭을 기다리는 중이에요.');if(bot){createRoom(d,u.id,'bot');write(d);navTo('chat');toast('자동 응답 데모 상대와 연결됐어요.');return}let candidates=d.queue.filter(id=>id!==u.id&&user(d,id)?.status==='approved'&&!activeInSlot(d,id,matchWindow(now(d)).slot)&&!activeRooms(d,u.id).some(r=>r.pair.includes(id))&&!pendingPriority(d,id)&&compatiblePositions(u.position,user(d,id)?.position)&&sameSaturdayAnswer(d,u.id,id));if(candidates.length){let p=candidates[Math.floor(Math.random()*candidates.length)];createRoom(d,u.id,p);write(d);navTo('chat');toast('상대와 연결됐어요.')}else{if(!d.queue.includes(u.id))d.queue.push(u.id);write(d);render();toast('매칭 대기열에 등록했어요.')}}
@@ -1053,8 +1128,12 @@ function pvpBlockScreen(d,u,m){let a=m.boards[u.id],b=m.boards[pvpOther(m,u.id)]
 function pvpOmokScreen(d,u,m){let g=m.omok,side=m.players.indexOf(u.id)+1,playing=m.status==='playing',message=playing?(g.turn===side?'내 차례':'상대 차례'):m.winner===u.id?'승리!':m.winner?'패배':'무승부';return `<div class="omok-layout"><section class="panel omok-play"><div class="omok-players"><div class="omok-player ${playing&&g.turn===side?'active-player':''}"><i class="omok-stone ${side===1?'black':'white'}"></i><div><strong class="pvp-player-name" title="${E(pvpName(m,u.id))}">${E(pvpName(m,u.id))} (나)</strong><small>${side===1?'흑돌':'백돌'}</small></div></div><div class="omok-turn" aria-live="polite"><strong>${message}</strong><small>${g.moves.length}수 진행</small></div><div class="omok-player ${playing&&g.turn!==side?'active-player':''}"><i class="omok-stone ${side===1?'white':'black'}"></i><div><strong class="pvp-player-name" title="${E(pvpName(m,pvpOther(m,u.id)))}">${E(pvpName(m,pvpOther(m,u.id)))}</strong><small>${side===1?'백돌':'흑돌'}</small></div></div></div><div class="omok-board-wrap"><div class="omok-board ${playing&&g.turn===side?'player-turn':''}" id="pvp-omok-board">${omokBoardMarkup(g,'pvp-omok-place',playing&&g.turn===side)}</div></div>${pvpResult(m,u.id)}${pvpActions(m)}</section><aside class="omok-info"><section class="panel"><h2>대결 규칙</h2><p class="subtitle">두 회원이 번갈아 돌을 두고 가로·세로·대각선 5개 이상을 먼저 연결하면 승리합니다. 금수는 적용하지 않아요.</p><p class="subtitle">승리 보상 30코인 · 패배와 무승부 0코인</p></section></aside></div>`}
 function pvpGameScreen(d,u){let s=readPvp(),m=pvpCurrent(s,u.id),q=s.queue.find(x=>x.id===u.id);pvpRenderKey=pvpKeyFor(s,u.id,m);let game=MINI_GAMES.find(x=>x.id===pvpGame);return `<div class="block-game pvp-game"><div class="block-game-heading"><div class="row">${button('','nav','ghost small','arrow-left','data-page="home" aria-label="홈으로 돌아가기"')}<div><h1>${E(game.name)} 유저 대결</h1><p class="muted tiny">승리 시 30코인 · 1 대 1</p></div></div>${quotaHeading(d,u,'pvp')}${coinsPill(d,u.id)}</div>${m?(m.game==='blocks'?pvpBlockScreen(d,u,m):pvpOmokScreen(d,u,m)):`<section class="panel pvp-lobby"><div class="pvp-lobby-art">${miniGameArt(game)}</div><h2>${q?'상대를 기다리는 중':'유저 대결'}</h2><p class="muted">${q?'다른 승인 회원이 같은 게임의 대결을 신청하면 시작해요.':pvpGame==='blocks'?'같은 블록 순서로 30줄 달성에 도전하세요.':'다른 회원과 번갈아 돌을 두며 대결하세요.'}</p>${q?'<span class="queue-spin" aria-hidden="true"></span>':''}<div class="pvp-lobby-actions">${q?button('대기 취소','pvp-cancel','small','close'):dailyGameButton('대결 상대 찾기','pvp-join','primary','spark','','pvp')}${button('홈으로','nav','small','home','data-page="home"')}</div><p class="tiny muted">대결 중에는 서로의 가입 닉네임이 표시됩니다.</p></section>`}</div>`}
 
-app.addEventListener('input',e=>{if(e.target.id==='member-search'){search=e.target.value;let d=read(),list=d.users.filter(u=>!u.demoBot&&(adminFilter==='all'||u.status===adminFilter)&&(`${u.nick} ${u.alias} ${u.appeal}`).toLowerCase().includes(search.toLowerCase()));document.getElementById('member-list').innerHTML=memberCards(list)}if(e.target.id==='message-input'){rememberChatDraft();typingDraft=e.target.value;e.target.style.height='44px';e.target.style.height=Math.min(110,e.target.scrollHeight)+'px'}});
-app.addEventListener('keydown',e=>{if(e.target.id==='message-input'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();document.getElementById('message-form').requestSubmit()}});
+let composingChatInput=null;
+function resizeChatInput(field){if(!field?.style)return;field.style.height='44px';if(field.value)field.style.height=Math.min(110,Math.max(44,field.scrollHeight))+'px'}
+app.addEventListener('compositionstart',e=>{if(e.target.id==='message-input')composingChatInput=e.target});
+app.addEventListener('compositionend',e=>{if(e.target===composingChatInput){composingChatInput=null;rememberChatDraft()}});
+app.addEventListener('input',e=>{if(e.target.id==='member-search'){search=e.target.value;let d=read(),list=d.users.filter(u=>!u.demoBot&&(adminFilter==='all'||u.status===adminFilter)&&(`${u.nick} ${u.alias} ${u.appeal}`).toLowerCase().includes(search.toLowerCase()));document.getElementById('member-list').innerHTML=memberCards(list)}if(e.target.id==='message-input'){rememberChatDraft();typingDraft=e.target.value;resizeChatInput(e.target)}});
+app.addEventListener('keydown',e=>{if(e.target.id==='message-input'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229&&e.target!==composingChatInput){e.preventDefault();document.getElementById('message-form').requestSubmit()}});
 document.addEventListener('change',e=>{if(e.target?.id==='chat-photo-file')selectedChatPhoto(e.target)});
 document.addEventListener('input',e=>{if(e.target.id==='board-message'){const count=document.getElementById('board-char-count');if(count)count.textContent=e.target.value.length+' / 500'}});
 document.addEventListener('input',e=>{const field=e.target,form=field.closest?.('#personal-theme-form');if(!form)return;if(field.dataset.colorRole&&hexOK(field.value)){let rgb=colorRGB(field.value),key=field.dataset.colorRole;for(const el of form.querySelectorAll('[data-rgb-role="'+key+'"]'))el.value=rgb[Number(el.dataset.channel)];}if(field.dataset.colorRole||field.dataset.rgbRole)updateThemePreview(form)});
@@ -1294,7 +1373,7 @@ function syncReadReceipts(){
  const r=currentChat(liveState,liveId),list=document.getElementById('messages'),form=document.getElementById('message-form');
  if(!r||r.ended||r.purged||now(liveState)>=r.expires||!list||form?.dataset.roomId!==r.id)return false;
  const bounds=list.getBoundingClientRect?.();if(!bounds||bounds.bottom<=bounds.top)return false;
- const top=Math.max(0,bounds.top),bottom=Math.min(bounds.bottom,window.visualViewport?.height||window.innerHeight||bounds.bottom);
+ const viewport=chatViewportBounds(),top=Math.max(viewport.top,bounds.top),bottom=Math.min(bounds.bottom,Number.isFinite(viewport.height)?viewport.top+viewport.height:bounds.bottom);
  if(bottom<=top)return false;
  const unread=new Set(r.messages.filter(m=>!m.system&&m.from!==liveId&&!Number.isFinite(m.readAt)&&typeof m.id==='string').map(m=>m.id)),ids=[];
  for(const node of list.querySelectorAll?.('[data-receipt-id]')||[]){
@@ -1417,7 +1496,7 @@ document.addEventListener('submit',async e=>{let form=e.target;if(!form.id)retur
  case 'message-form':cmd='message';payload={message:v.message,roomId:form.dataset.roomId};force=false;break;
  case 'message-edit-form':cmd='message-edit';payload={message:v.message,roomId:form.dataset.roomId,messageId:form.dataset.messageId};force=false;break;
  default:return}
- await liveRequest(cmd,payload,false);if(cmd==='message'){let field=document.getElementById('message-input'),currentForm=document.getElementById('message-form');if(chatDrafts.get(payload.roomId)===payload.message)chatDrafts.delete(payload.roomId);if(currentForm?.dataset.roomId===payload.roomId&&field?.value===payload.message)field.value='';typingDraft=''}closeModal();render();
+ await liveRequest(cmd,payload,false);if(cmd==='message'){let field=document.getElementById('message-input'),currentForm=document.getElementById('message-form');if(chatDrafts.get(payload.roomId)===payload.message)chatDrafts.delete(payload.roomId);if(currentForm?.dataset.roomId===payload.roomId&&field?.value===payload.message){field.value='';resizeChatInput(field);typingDraft=''}}closeModal();render();
  }catch(err){error(err.message||'서버에 연결하지 못했어요.')}finally{if(submit)submit.disabled=form.id==='board-post-form'&&!boardIsMonday(now(read()))||form.id==='message-edit-form'&&now(read())>=Number(form.dataset.editUntil)}});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&liveId){let game=liveSoloState?.game;if(liveSoloState?.g?.status==='playing'&&game&&game!=='number'&&!isPuzzleGame(game))liveSoloAction(game,'hide')}else livePoll()});
 function refreshClockAndGates(){

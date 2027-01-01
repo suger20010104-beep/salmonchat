@@ -8,7 +8,7 @@ const code=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const env={MASTER_PASSWORD:'test-only-admin-secret-123',MASTER_NICK:'master'};
 function client(d,opts={}){let id=null,sessionHash='',handlers={},sessions=new Map(),els={app:{innerHTML:'',addEventListener(){}},'modal-root':{innerHTML:''},toast:{innerHTML:'',classList:{add(){},remove(){}}}};
  const fetch=async(url,opts)=>{try{if(opts.method==='GET'){maintain(d,id);return {json:async()=>project(d,id,sessionHash)}}let {action,payload}=JSON.parse(opts.body);let result={};if(['signup','login','master-login','logout'].includes(action)){result=await authCommand(d,action,payload,env,'mock-client-'+(id||payload.nick),sessionHash);id=result.id;if(result.token)sessionHash=await digest(result.token);if(result.clearCookie)sessionHash=''}else result=await command(d,id,action,payload,{sessionHash});maintain(d,id);d.revision++;return {json:async()=>({...project(d,id,sessionHash),message:result?.message,goto:result?.goto})}}catch(e){return {json:async()=>({...project(d,id,sessionHash),error:e.message})}}};
- let ctx=vm.createContext({console,crypto:webcrypto,TextEncoder,Uint8Array,atob,btoa,Intl,Date,Math,structuredClone,fetch,URL,localStorage:{getItem(){throw Error('localStorage must not be used')},setItem(){throw Error('localStorage must not be used')}},sessionStorage:opts.sessionStorage||{getItem(){return null},setItem(){},removeItem(){}},navigator:opts.navigator,document:{getElementById:n=>els[n]||null,querySelector:()=>null,addEventListener(n,f){(handlers[n]??=[]).push(f)},activeElement:null,visibilityState:'visible'},window:{addEventListener(){},...opts.window},setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},FormData:class{constructor(f){return Object.entries(f.values)}},assert,handlers});vm.runInContext(code,ctx);return x=>vm.runInContext(x,ctx)
+ let ctx=vm.createContext({console,crypto:webcrypto,TextEncoder,Uint8Array,atob,btoa,Intl,Date,Math,structuredClone,fetch,URL,localStorage:opts.localStorage||{getItem(){throw Error('localStorage unavailable')},setItem(){throw Error('localStorage unavailable')}},sessionStorage:opts.sessionStorage||{getItem(){return null},setItem(){},removeItem(){}},navigator:opts.navigator,document:{getElementById:n=>els[n]||null,querySelector:()=>null,addEventListener(n,f){(handlers[n]??=[]).push(f)},activeElement:null,visibilityState:'visible'},window:{addEventListener(){},...opts.window},setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},FormData:class{constructor(f){return Object.entries(f.values)}},assert,handlers});vm.runInContext(code,ctx);return x=>vm.runInContext(x,ctx)
 }
 test('production app renders and uses server sessions and game state',async()=>{let d=freshState(),a=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));a("assert(app.innerHTML.includes('회원가입'));assert(!app.innerHTML.includes('마스터 체험'))");await a("liveRequest('signup',{nick:'프로필A',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");let id=a('getSession()');assert(id);a("assert(app.innerHTML.includes('승인 대기 중'))");await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");await master("liveRequest('alias',{id:"+JSON.stringify(id)+",alias:'달빛',approve:true},true)");await a("liveFetch(null,true)");a("assert(app.innerHTML.includes('미니게임'));assert(!app.innerHTML.includes('미리보기 설정'));assert(!app.innerHTML.includes('데모 상대와 체험'));openBlockGame(read(),currentUser(read()));assert(page==='blockgame')");await a("liveRequest('solo-start',{game:'blocks'},true)");a("assert.equal(blockSession.status,'playing');assert.equal(blockSession.piece.cells.length,4)");await a("liveSoloAction('blocks','hold')");a("assert(blockSession.holdUsed)");await a("liveSoloAction('blocks','finish',{},true)");a("assert.equal(blockSession.status,'finished');navTo('home');assert.equal(page,'home');openPvpLobby('omok');assert(app.innerHTML.includes('대결 상대 찾기'))");await a("liveRequest('pvp-join',{game:'omok'},true)");a("assert(app.innerHTML.includes('상대를 기다리는 중'))");await a("liveRequest('logout',{},true)");a("assert(!getSession());assert(app.innerHTML.includes('로그인'))")})
 
@@ -160,7 +160,7 @@ test('active chat uses flex viewport layout and old mobile message-height cap is
  assert(html.includes('.chat-shell .chat-messages .msg{flex-direction:row;'));
  assert(html.includes('padding:6px 9px;gap:3px'));
  assert(html.includes('height:var(--chat-viewport-height,100dvh)'));
- assert(html.includes('calc(5px + var(--safe-bottom))'));
+ assert(html.includes('calc(5px + var(--chat-bottom-inset,var(--safe-bottom)))'));
  assert(html.includes('.chat-shell .chat-back.btn{display:flex;'));
  assert(!html.includes('100dvh - 370px'));
 });
@@ -816,11 +816,11 @@ test('profile opt-in requests permission on tap, subscribes the current browser 
  a(`pendingPushRoom=${JSON.stringify(room.id)};assert(openPendingPushRoom(read()));assert.equal(page,'chat');assert.equal(selectedChatId,${JSON.stringify(room.id)});assert(pushViewingQuery().includes(encodeURIComponent(selectedChatId)));document.visibilityState='hidden';assert.equal(pushViewingQuery(),'');document.visibilityState='visible';modalOpen=true;assert.equal(pushViewingQuery(),'');modalOpen=false`);
 });
 
-test('Android first visit offers real public APK download; later dismisses this tab and profile/login link can reopen',async()=>{
+test('Android first visit offers real public APK once; profile install button can reopen manually',async()=>{
  const storage=new Map(),sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
  const a=client(freshState(),{navigator:{userAgent:'Mozilla/5.0 (Linux; Android 15; SM-S928N)'},sessionStorage});
  await new Promise(r=>setTimeout(r,10));
- a("assert(appInstallReady);assert(appInstallShowing);assert(modalOpen);assert(document.getElementById('modal-root').innerHTML.includes('연어팅 앱을 설치하시겠습니까?'));assert(document.getElementById('modal-root').innerHTML.includes('href=\"/downloads/salmonchat.apk\"'));assert(document.getElementById('modal-root').innerHTML.includes('download=\"salmonchat.apk\"'));assert(!document.getElementById('modal-root').innerHTML.includes('아이폰 · 아이패드'));assert(app.innerHTML.includes('앱 설치 안내'))");
+ a("assert(appInstallReady);assert(appInstallShowing);assert(modalOpen);assert(document.getElementById('modal-root').innerHTML.includes('연어팅 앱을 설치하시겠습니까?'));assert(document.getElementById('modal-root').innerHTML.includes('href=\"/downloads/salmonchat.apk\"'));assert(document.getElementById('modal-root').innerHTML.includes('download=\"salmonchat.apk\"'));assert(!document.getElementById('modal-root').innerHTML.includes('아이폰 · 아이패드'));assert(!app.innerHTML.includes('data-action=\"app-install-open\"'))");
  assert.equal(storage.get('salmonchat-app-install-offer-v1'),'1');
  a("liveHandleClick('modal-close',{dataset:{}});assert(!modalOpen);render();assert(!modalOpen);assert(liveHandleClick('app-install-open',{dataset:{}}));assert(appInstallShowing);closeModal()");
  const b=client(freshState(),{navigator:{userAgent:'Android'},sessionStorage});
@@ -847,7 +847,7 @@ test('APK launch, standalone iOS, ongoing chat and matching notice never display
  assert.equal(location.href,'https://salmonchat.pages.dev/');
  assert.equal(storage.get('salmonchat-android-wrapper-v1'),'1');
  pwa("assert(!modalOpen);assert(isInstalledApp())");
- a("appInstallWrapper=false;pendingPushRoom='';appInstallOffered=false;page='chat';assert(!maybeAppInstall());page='home';modal('토요일 질문','먼저 답해주세요');assert(!maybeAppInstall());assert(document.getElementById('modal-root').innerHTML.includes('토요일 질문'));closeModal();assert(maybeAppInstall())");
+ a("appInstallWrapper=false;pendingPushRoom='';appInstallOffered=false;page='chat';assert(!maybeAppInstall());page='home';modal('토요일 질문','먼저 답해주세요');assert(!maybeAppInstall());assert(document.getElementById('modal-root').innerHTML.includes('토요일 질문'));closeModal();assert(!maybeAppInstall());assert(appInstallOffered)");
 });
 
 test('public APK lives in the static Pages output and has download-specific headers',()=>{
@@ -889,4 +889,140 @@ test('chat composer has a photo picker; confirmed image is sent as its own messa
  a("assert(modalOpen);assert(document.getElementById('modal-root').innerHTML.includes('사진 보내기'));assert(document.getElementById('modal-root').innerHTML.includes('보낼 사진 미리보기'))");
  assert.equal(room.messages.length,0);await a("sendChatPhoto()");assert.equal(room.messages.length,1);const m=room.messages[0];assert(m.photo);
  a(`assert(!modalOpen);assert(app.innerHTML.includes('chat-photo-thumb'));assert(app.innerHTML.includes('/api/photo?room='));assert(!canEditChatMessage(currentChat(read(),getSession()),getSession(),currentChat(read(),getSession()).messages[0],Date.now()));viewChatPhoto('${room.id}','${m.id}');assert(document.getElementById('modal-root').innerHTML.includes('사진 보기'));assert(document.getElementById('modal-root').innerHTML.includes('chat-photo-full'));closeModal()`);
+});
+
+test('one automatic installation offer persists across browser tabs and restarts, migrates the old session flag, and is not offered in installed app',async()=>{
+ const durable=new Map(),localStorage={getItem:k=>durable.get(k)||null,setItem:(k,v)=>durable.set(k,v)};
+ const navigator={userAgent:'Android'};
+ const a=client(freshState(),{navigator,localStorage});
+ await new Promise(r=>setTimeout(r,10));
+ a("assert(appInstallShowing);assert(modalOpen);closeModal()");
+ assert.equal(durable.get('salmonchat-app-install-offer-v1'),'1');
+ // Fresh client with no shared sessionStorage, only persisted browser storage.
+ const b=client(freshState(),{navigator,localStorage});
+ await new Promise(r=>setTimeout(r,10));
+ b(`assert(appInstallOffered);assert(!modalOpen);assert(!maybeAppInstall());
+ const u={id:'me',nick:'회원',alias:'연어',status:'approved',position:'M'},profile=profileMember(initial(),u);
+ const push=profile.indexOf('data-action="push-enable"'),install=profile.indexOf('data-action="app-install-open"');
+ assert(push>=0&&install>push);assert(profile.slice(install).includes('설치하기'));
+ assert.equal(profile.match(/data-action="app-install-open"/g).length,1);
+ assert(liveHandleClick('app-install-open',{dataset:{}}));assert(document.getElementById('modal-root').innerHTML.includes('연어팅 설치하기'));closeModal();assert(!maybeAppInstall());
+ `);
+ // The former tab-only dismissal is promoted to durable storage on upgrade.
+ durable.clear();
+ const oldSession={getItem:k=>k==='salmonchat-app-install-offer-v1'?'1':null,setItem(){}};
+ const c=client(freshState(),{navigator,localStorage,sessionStorage:oldSession});
+ await new Promise(r=>setTimeout(r,10));c("assert(!modalOpen);assert(appInstallOffered)");
+ assert.equal(durable.get('salmonchat-app-install-offer-v1'),'1');
+ durable.clear();
+ const installed=client(freshState(),{navigator:{userAgent:'iPhone',standalone:true},localStorage});
+ await new Promise(r=>setTimeout(r,10));installed("assert(isInstalledApp());assert(!modalOpen);assert(appInstallOffered)");
+ assert.equal(durable.get('salmonchat-app-install-offer-v1'),'1');
+});
+
+test('incoming messages and receipts update chat siblings without replacing the composer or moving Korean IME caret',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`{const fixture=initial(),me={id:'a',nick:'회원A',alias:'연어',status:'approved',position:'M'},peer={id:'b',nick:'회원B',alias:'수달',status:'approved',position:'M'};
+ fixture.users=[me,peer];const room=createRoom(fixture,'a','b');const t=Date.now();
+ room.messages.push({id:'p0',from:'a',text:'먼저 보낸 메세지',time:t});
+ liveApply({id:'a',state:structuredClone(fixture),revision:1},true);
+ assert.equal(page,'chat');assert.equal(lastRenderedSession,'a');
+ let rootWrites=0,focusCalls=0,selectionCalls=0,composerWrites=0;
+ const originalMarkup=app.innerHTML;
+ Object.defineProperty(app,'innerHTML',{get:()=>originalMarkup,set:()=>{rootWrites++},configurable:true});
+ const input={id:'message-input',value:'한글 입력 중입니다',selectionStart:3,selectionEnd:4,selectionDirection:'forward',scrollTop:6,style:{height:'66px'},focus(){focusCalls++},setSelectionRange(){selectionCalls++}};
+ const form={dataset:{roomId:room.id},querySelector:()=>input};
+ Object.defineProperty(form,'innerHTML',{set(){composerWrites++}});
+ const list={id:'messages',innerHTML:'먼저 보낸 메세지',scrollHeight:500,clientHeight:300,scrollTop:200};
+ const nodes=()=>({'.side':{innerHTML:'side'},'.topbar':{innerHTML:'top'},'.mobile-nav':{innerHTML:'nav'}});
+ const regions=nodes(),head={innerHTML:'header'};let request=null;
+ const currentChatNode={dataset:{roomId:room.id},querySelector:sel=>({'#message-form':form,'#messages':list,'.chat-header':head,'.chat-requests':request})[sel]||null,insertBefore(el,target){assert.equal(target,list);request=el}};
+ const shell={querySelector:sel=>sel==='.chat-page > .chat'?currentChatNode:regions[sel]||null};
+ app.querySelector=sel=>sel==='.chat-shell'?shell:null;
+ const getOld=document.getElementById;document.getElementById=id=>({'messages':list,'message-form':form,'message-input':input})[id]||getOld(id);
+ document.activeElement=input;document.createElement=tag=>{
+  assert.equal(tag,'template');let markup='';
+  const template={set innerHTML(s){markup=s},content:{querySelector(sel){assert.equal(sel,'.chat-shell');const n=nodes();
+    const m=markup.match(/<div class="chat-messages" id="messages">([\\s\\S]*?)<form id="message-form"/);assert(m);
+    const newList={innerHTML:m[1]},newHead={innerHTML:markup.slice(markup.indexOf('<div class="chat-header">'),markup.indexOf('<div class="chat-messages"'))};
+    const rq=markup.includes('class="chat-requests"')?{innerHTML:'받은 요청',cloneNode(){return {innerHTML:this.innerHTML,remove(){request=null}}}}:null;
+    const newChat={dataset:{roomId:room.id},querySelector:k=>({'#message-form':{dataset:{roomId:room.id}},'#messages':newList,'.chat-header':newHead,'.chat-requests':rq})[k]||null};
+    return {querySelector:k=>k==='.chat-page > .chat'?newChat:n[k]||null}
+  }}};
+  return template
+ };
+ // Simulate an ongoing Korean syllable composition and a selected substring.
+ composingChatInput=input;
+ room.messages.push({id:'p1',from:'b',text:'지금 답장 도착',time:t+1});room.messages[0].readAt=t+1;
+ liveApply({id:'a',state:structuredClone(fixture),revision:2},false);
+ assert(list.innerHTML.includes('지금 답장 도착'));assert(list.innerHTML.includes('읽음'));
+ assert.equal(rootWrites,0);assert.equal(composerWrites,0);assert.equal(focusCalls,0);assert.equal(selectionCalls,0);
+ assert.equal(document.activeElement,input);assert.equal(composingChatInput,input);assert.equal(input.value,'한글 입력 중입니다');
+ assert.equal(input.selectionStart,3);assert.equal(input.selectionEnd,4);assert.equal(input.selectionDirection,'forward');assert.equal(input.style.height,'66px');assert.equal(input.scrollTop,6);
+ assert.equal(chatDrafts.get(room.id),input.value);
+ input.value='한글 입력 중입니다!';input.selectionStart=6;input.selectionEnd=6;
+ room.messages.push({id:'p2',from:'b',text:'다음 메시지',time:t+2});
+ liveApply({id:'a',state:structuredClone(fixture),revision:3},true);
+ assert(list.innerHTML.includes('다음 메시지'));assert.equal(rootWrites,0);assert.equal(input.selectionStart,6);assert.equal(input.value,'한글 입력 중입니다!');
+ }`);
+});
+
+test('mobile chat follows the iOS visual viewport height and pan offset, preserves message scroll, and restores after keyboard dismissal',async()=>{
+ const callbacks={},visualViewport={height:844,width:390,offsetTop:0,scale:1,addEventListener(type,cb){callbacks[type]=cb}};
+ const a=client(freshState(),{window:{innerHeight:844,innerWidth:390,visualViewport}});
+ await new Promise(r=>setTimeout(r,5));
+ a(`const values={},flags={},root={style:{setProperty(k,v){values[k]=v}},classList:{toggle(k,v){flags[k]=v}}};
+ document.documentElement=root;
+ const input={id:'message-input',value:'답장을 쓰는 중',selectionStart:3,selectionEnd:3,focus(){throw Error('must not refocus input')}};
+ const getOld=document.getElementById,list={scrollHeight:1000,clientHeight:640,scrollTop:360};
+ document.getElementById=id=>id==='messages'?list:id==='message-input'?input:getOld(id);
+ updateChatViewport();assert.equal(values['--chat-viewport-height'],'844px');assert.equal(values['--chat-viewport-top'],'0px');assert.equal(flags['chat-keyboard-open'],false);
+ document.activeElement=input;handlers.focusin[0]({target:input});
+ `);
+ // Safari reports the keyboard resize and viewport scroll separately.
+ visualViewport.height=512;
+ callbacks.resize();
+ a(`assert.equal(values['--chat-viewport-height'],'512px');assert.equal(flags['chat-keyboard-open'],true);assert.equal(list.scrollTop,1000);list.clientHeight=380;list.scrollTop=620`);
+ visualViewport.offsetTop=212;
+ callbacks.scroll();
+ a(`assert.equal(values['--chat-viewport-top'],'212px');assert.equal(values['--chat-viewport-height'],'512px');
+ assert.equal(input.value,'답장을 쓰는 중');assert.equal(input.selectionStart,3);assert.equal(document.activeElement,input);
+ // A user scrolling old messages must not jump down on subsequent viewport events.
+ list.scrollTop=70`);
+ visualViewport.offsetTop=186;
+ callbacks.scroll();
+ a("assert.equal(values['--chat-viewport-top'],'186px');assert.equal(list.scrollTop,70)");
+ // Keyboard dismissal restores the full rectangle, even when offset changes first.
+ visualViewport.offsetTop=0;callbacks.scroll();
+ visualViewport.height=844;callbacks.resize();
+ a(`document.activeElement=null;handlers.focusout[0]({target:input});
+ assert.equal(values['--chat-viewport-top'],'0px');assert.equal(values['--chat-viewport-height'],'844px');assert.equal(flags['chat-keyboard-open'],false);assert.equal(list.scrollTop,70);
+ // Android's resizes-content path also removes the gap above the keyboard.
+ document.activeElement=input;window.innerHeight=500;window.visualViewport.height=500;updateChatViewport();
+ assert.equal(values['--chat-viewport-height'],'500px');assert(flags['chat-keyboard-open']);
+ // Rotation resets the previous portrait baseline.
+ document.activeElement=null;window.innerHeight=390;window.innerWidth=844;window.visualViewport.height=390;window.visualViewport.width=844;updateChatViewport();assert.equal(flags['chat-keyboard-open'],false);
+ // Home and other pages must not retain a keyboard class.
+ document.getElementById=getOld;updateChatViewport();assert.equal(flags['chat-keyboard-open'],false);
+ `);
+ const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ assert(html.includes('.chat-shell{position:fixed;top:var(--chat-viewport-top,0px);'));
+ assert(html.includes('.chat-shell>.main:has(.composer textarea:focus){padding-bottom:0}'));
+ assert(html.includes('html.chat-keyboard-open .chat-shell{--chat-bottom-inset:0px}'));
+ assert(html.includes('height:100%;min-height:0;overflow:hidden;overscroll-behavior:none'));
+});
+
+test('read receipt viewport clipping uses offset as well as height on iOS',async()=>{
+ const a=client(freshState(),{window:{visualViewport:{height:300,offsetTop:180,scale:1,width:390,addEventListener(){}}}});
+ await new Promise(r=>setTimeout(r,5));
+ a(`const {height,top}=chatViewportBounds();assert.equal(top,180);assert.equal(height,300);
+ let fixture=initial();fixture.users=[{id:'a',nick:'회원A',alias:'연어',status:'approved',position:'M'},{id:'b',nick:'회원B',alias:'수달',status:'approved',position:'M'}];
+ const room=createRoom(fixture,'a','b');room.messages.push(...['above','visible','below'].map(id=>({from:'b',id,text:id,time:Date.now()})));
+ liveApply({id:'a',state:fixture,revision:1},true);
+ const getOld=document.getElementById,form={dataset:{roomId:room.id}},nodes=[['above',130,160],['visible',400,440],['below',510,540]].map(([id,top,bottom])=>({dataset:{receiptId:id},getBoundingClientRect:()=>({top,bottom})}));
+ const list={getBoundingClientRect:()=>({top:100,bottom:560}),querySelectorAll:()=>nodes};
+ document.getElementById=id=>id==='messages'?list:id==='message-form'?form:getOld(id);
+ let sent=null;liveRequest=(action,payload)=>{sent={action,payload};return Promise.resolve()};
+ assert(syncReadReceipts());assert.equal(sent.action,'message-read');assert.deepEqual(Array.from(sent.payload.messageIds),['visible']);
+ `);
 });

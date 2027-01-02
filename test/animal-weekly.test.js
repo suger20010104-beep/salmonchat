@@ -131,7 +131,27 @@ test('master block excludes selected pair across items; chat block ends only its
   Date.now=()=>kst('2027-01-08T01:00:00');
   const r=E.createRoom(d,'u0','u1'),r2=E.createRoom(d,'u1','u2');
   await assert.rejects(command(d,'u3','chat-block',{roomId:r.id}));
+  await assert.rejects(command(d,'u0','chat-block',{roomId:r.id}),/먼저 상대방을 신고/);
+  assert(!r.ended);assert.equal(d.blockRequests.length,0);
+  await command(d,'u1','chat-report',{roomId:r.id});
+  // The other participant's report does not unlock this member's block request.
+  await assert.rejects(command(d,'u0','chat-block',{roomId:r.id}),/먼저 상대방을 신고/);
+  await command(d,'u0','chat-report',{roomId:r.id});
   await command(d,'u0','chat-block',{roomId:r.id});
+  const request=d.blockRequests[0];
+  assert.equal(request.reportId,d.chatReports.find(x=>x.reporterId==='u0').id);
+  assert.equal(request.targetId,'u1');assert.equal(request.targetName,'이전닉1');
+  assert.equal(request.status,'pending');assert(!r.ended);assert(!E.permanentPairBlocked(d,'u0','u1'));
+  assert.equal(project(d,'u0').state.rooms.find(x=>x.id===r.id).chatBlockStatus,'pending');
+  assert.equal(project(d,'u1').state.rooms.find(x=>x.id===r.id).chatBlockStatus,null);
+  assert(!('targetId' in project(d,'u0').state.myBlockRequests[0]));
+  assert.equal(project(d,'u0').state.myBlockRequests[0].targetName,'이전닉1');
+  await assert.rejects(command(d,'u0','chat-block',{roomId:r.id}),/이미 차단 승인 대기/);
+  await assert.rejects(command(d,'u1','block-request-approve',{requestId:request.id}));
+  await assert.rejects(command(d,'master','block-request-approve',{requestId:request.id,targetId:'u2'}),/신고된 상대만/);
+  assert(!r.ended);assert(!r2.ended);
+  await command(d,'master','block-request-approve',{requestId:request.id,targetId:'u1'});
+  assert.equal(request.status,'approved');
   assert(r.ended);assert(!r2.ended);assert.equal(r.endReason,'대화 종료');
   assert(E.permanentPairBlocked(d,'u1','u0'));
   assert(!('pairBlocks' in project(d,'u1').state));
@@ -165,5 +185,31 @@ test('permanent block remains forbidden in Saturday and all swipe fallback tiers
   assert.equal(project(d,'u0').state.swipe.total,0);
   Date.now=()=>end;maintain(d);
   assert.equal(d.rooms.length,0);assert.equal(d.swipeHistory[start].matchedCount,0);
+ }finally{Date.now=old}
+});
+
+
+test('rejected chat block requests cannot be resubmitted in the same room; pending requests survive room ending and D1 reload',async()=>{
+ const d=fixture(3),old=Date.now;
+ try{
+  Date.now=()=>kst('2027-01-08T01:00:00');
+  const r=E.createRoom(d,'u0','u1');
+  await command(d,'u0','chat-report',{roomId:r.id});
+  await command(d,'u0','chat-block',{roomId:r.id});
+  const q=d.blockRequests[0];
+  await command(d,'master','block-request-reject',{requestId:q.id});
+  assert.equal(q.status,'rejected');assert(!r.ended);assert(!E.permanentPairBlocked(d,'u0','u1'));
+  await assert.rejects(command(d,'u0','chat-block',{roomId:r.id}),/이미 처리/);
+  assert.equal(project(d,'u0').state.rooms.find(x=>x.id===r.id).chatBlockStatus,'rejected');
+  const r2=E.createRoom(d,'u0','u2');
+  await assert.rejects(command(d,'u0','chat-block',{roomId:r2.id}),/먼저 상대방을 신고/);
+  await command(d,'u0','chat-report',{roomId:r2.id});
+  await command(d,'u0','chat-block',{roomId:r2.id});
+  const q2=d.blockRequests[0];
+  await command(d,'u0','leave',{roomId:r2.id});
+  assert(r2.ended);assert(!E.permanentPairBlocked(d,'u0','u2'));
+  const restored=normalizeState(decodeState(encodeState(d)));
+  await command(restored,'master','block-request-approve',{requestId:q2.id});
+  assert(E.permanentPairBlocked(restored,'u2','u0'));assert(!E.permanentPairBlocked(restored,'u0','u1'));
  }finally{Date.now=old}
 });

@@ -99,13 +99,29 @@ function requestBlock(d,u,v){
  d.blockRequests.unshift({id:E.uid(),requesterId:u.id,requesterNick:u.nick,targetName,targetId:target?.id||null,reason,status:'pending',createdAt:Date.now(),resolvedAt:null});
  return {message:'차단 요청이 리더진에게 접수되었어요.'}
 }
+// A chat block is a request linked to an actual report by the same participant.
+function requestChatBlock(d,u,r){
+ const peer=E.opposite(r,u.id),other=E.user(d,peer);
+ check(other?.status==='approved'&&!other.demoBot,'차단할 수 있는 회원 대화가 아니에요.',409);
+ d.blockRequests??=[];
+ const existing=d.blockRequests.find(q=>q.source==='chat'&&q.roomId===r.id&&q.requesterId===u.id);
+ check(!existing,existing?.status==='pending'?'이미 차단 승인 대기 중이에요.':'이 대화의 차단 요청은 이미 처리되었어요.',409);
+ const report=activeReports(d).find(q=>q.roomId===r.id&&q.reporterId===u.id&&q.peerId===peer);
+ check(report,'먼저 상대방을 신고한 뒤 차단 요청을 해 주세요.',409);
+ check(d.blockRequests.filter(q=>q.requesterId===u.id&&q.status==='pending').length<10,'확인 대기 중인 차단 요청을 먼저 처리해 주세요.',409);
+ check(!E.permanentPairBlocked(d,u.id,peer),'이미 차단된 상대예요.',409);
+ d.blockRequests.unshift({id:E.uid(),source:'chat',roomId:r.id,reportId:report.id,requesterId:u.id,requesterNick:u.nick,targetName:r.aliases[peer]||other.alias||'익명 상대',targetId:peer,reason:'대화 중 신고 후 차단 요청',status:'pending',createdAt:Date.now(),resolvedAt:null});
+ return {message:'차단 요청이 리더진에게 접수되었어요. 마스터 승인 후 차단됩니다.'}
+}
 function reviewBlockRequest(d,v,approve){
  const q=(d.blockRequests||[]).find(x=>x.id===v.requestId&&x.status==='pending');
  check(q,'이미 처리되었거나 없는 차단 요청이에요.',404);
  if(approve){
-  const target=E.user(d,v.targetId||q.targetId);
+  // Report-linked requests are bound to the reported peer; even a master cannot accidentally approve a different target.
+  if(q.source==='chat')check(!v.targetId||v.targetId===q.targetId,'신고된 상대만 차단할 수 있어요.',409);
+  const target=E.user(d,q.source==='chat'?q.targetId:v.targetId||q.targetId);
   check(target&&E.user(d,q.requesterId)&&target.id!==q.requesterId&&!target.demoBot,'차단할 회원을 선택해 주세요.');
-  blockPair(d,q.requesterId,target.id,'request',q.requesterId,q.id);q.targetId=target.id
+  blockPair(d,q.requesterId,target.id,q.source==='chat'?'chat':'request',q.requesterId,q.id);q.targetId=target.id
  }
  q.status=approve?'approved':'rejected';q.resolvedAt=Date.now();
  return {message:approve?'차단 요청을 승인했어요. 두 회원은 더 이상 매칭되지 않아요.':'차단 요청을 반려했어요.'}
@@ -252,6 +268,7 @@ export function project(d,id,sessionHash=''){const base={version:1,dayMode:'real
    out.peerProfile=Object.fromEntries(['relationship','position','appeal'].map(key=>[key,typeof peer[key]==='string'?peer[key]:'']));
    out.canGuessIdentity=canGuessIdentity(d,r,id,t);
    out.reportSubmitted=activeReports(d,t).some(q=>q.roomId===r.id&&q.reporterId===id);
+   out.chatBlockStatus=(d.blockRequests||[]).find(q=>q.source==='chat'&&q.roomId===r.id&&q.requesterId===id)?.status||null;
    if(r.identityGuesses?.[id])out.identityGuess=structuredClone(r.identityGuesses[id]);
   }
   return out
@@ -399,11 +416,7 @@ export async function command(d,id,cmd,v={},context={}){
   return {message:'답변 제출 및 자동 매칭 신청이 완료됐어요. 같은 답을 고른 상대를 기다리고 있어요.'}
  }
  case 'block-request':return requestBlock(d,u,v);
- case 'chat-block':{
-  const peer=E.opposite(r,id);check(E.user(d,peer)?.status==='approved'&&!E.user(d,peer)?.demoBot,'차단할 수 있는 회원 대화가 아니에요.',409);
-  blockPair(d,id,peer,'chat',id);
-  return {goto:E.active(d,id)?'chat':'history',message:'차단되었습니다. 앞으로 이 상대와 다시 매칭되지 않아요.'}
- }
+ case 'chat-block':return requestChatBlock(d,u,r);
  case 'chat-report':return submitChatReport(d,r,id);
  case 'message':{check(r&&!r.ended&&Date.now()<r.expires,'대화가 종료됐어요.');let msg=text(v.message,1000);check(r.messages.length<10000,'이 대화의 저장 한도에 도달했어요.');let prev=r.messages.findLast(x=>x.from===id);check(!prev||Date.now()-prev.time>=200,'메시지를 조금 천천히 보내 주세요.',429);const m={id:E.uid(),from:id,text:msg,time:Date.now()};r.messages.push(m);P.queueMessagePush(d,r,id,m,m.time);return {}}
  case 'message-photo':{

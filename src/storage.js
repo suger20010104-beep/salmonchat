@@ -14,6 +14,7 @@ function photoReferences(d){
  const ids=new Set(),collect=r=>{for(const m of r.messages||[])if(m.photo?.id)ids.add(m.photo.id)};
  for(const r of d.rooms||[])if(!r.purged)collect(r);
  for(const list of Object.values(d.saves||{}))for(const r of list)collect(r);
+ for(const q of d.chatReports||[])collect(q);
  return ids
 }
 const ROOT='[]', CHUNK=40000, PAGE=64;

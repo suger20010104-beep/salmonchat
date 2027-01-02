@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as E from '../src/engine.js';
+import {encodeState,decodeState} from '../src/storage.js';
 import {freshState,authCommand,command,project,maintain,normalizeState} from '../src/service.js';
 const kst=x=>Date.parse(x+'+09:00');
 const fixture=(n=4)=>{let d=freshState();d.users=Array.from({length:n},(_,i)=>({id:'u'+i,nick:'원래닉'+i,alias:'이전닉'+i,status:'approved',position:'M',relationship:'없음',appeal:'소개',created:Date.now()}));return d};
@@ -94,5 +95,75 @@ test('swipe fallback never repeats a same-week pair even when both like each oth
    assert(!newRooms.some(r=>r.pair.includes('u0')&&r.pair.includes('u1')));
    assert.equal(d.swipeHistory[start].matchedCount,count===2?0:4);
   }
+ }finally{Date.now=old}
+});
+
+test('profile block requests are private and only a master can approve or reject; approved blocks survive week rollover',async()=>{
+ const d=fixture(4);
+ await command(d,'u0','block-request',{name:'원래닉1',reason:'不편한 대화'});
+ assert.equal(d.blockRequests.length,1);
+ const q=d.blockRequests[0];assert.equal(q.targetId,'u1');assert.equal(q.status,'pending');assert(!E.permanentPairBlocked(d,'u0','u1'));
+ await command(d,'u0','block-request',{name:'원래닉1',reason:'duplicate'});assert.equal(d.blockRequests.length,1);
+ await assert.rejects(command(d,'u0','block-request',{name:'원래닉0',reason:'self'}));
+ await assert.rejects(command(d,'u1','block-request-approve',{requestId:q.id,targetId:'u0'}));
+ await assert.rejects(command(d,'u0','admin-block',{memberId:'u0',targetId:'u2'}));
+ assert.equal(project(d,'u0').state.myBlockRequests[0].status,'pending');
+ assert(!('targetId' in project(d,'u0').state.myBlockRequests[0]));
+ assert.equal(project(d,'u1').state.myBlockRequests.length,0);
+ assert(!('blockRequests' in project(d,'u1').state));
+ assert.equal(project(d,'master').state.blockRequests[0].reason,'不편한 대화');
+ await command(d,'master','block-request-approve',{requestId:q.id,targetId:'u1'});
+ assert.equal(q.status,'approved');assert(E.permanentPairBlocked(d,'u1','u0'));
+ assert(!E.positionPairs(d,['u0','u1'],Math.random,kst('2028-02-18T00:00:00')).length);
+ assert.throws(()=>E.createRoom(d,'u0','u1','random',kst('2028-02-18T00:00:00')),/차단/);
+ const restored=normalizeState(decodeState(encodeState(d)));
+ assert(E.permanentPairBlocked(restored,'u0','u1'));
+ await assert.rejects(command(d,'master','admin-unblock',{blockId:d.pairBlocks[0].id}),/해제할 수 없어요/);
+ await command(d,'u0','block-request',{name:'unknown',reason:'test'});
+ assert.equal(d.blockRequests[0].targetId,null);
+ await command(d,'master','block-request-reject',{requestId:d.blockRequests[0].id});
+ assert.equal(d.blockRequests[0].status,'rejected');
+});
+
+test('master block excludes selected pair across items; chat block ends only its room and prevents future PVP matching',async()=>{
+ const d=fixture(4),old=Date.now;
+ try{
+  Date.now=()=>kst('2027-01-08T01:00:00');
+  const r=E.createRoom(d,'u0','u1'),r2=E.createRoom(d,'u1','u2');
+  await assert.rejects(command(d,'u3','chat-block',{roomId:r.id}));
+  await command(d,'u0','chat-block',{roomId:r.id});
+  assert(r.ended);assert(!r2.ended);assert.equal(r.endReason,'대화 종료');
+  assert(E.permanentPairBlocked(d,'u1','u0'));
+  assert(!('pairBlocks' in project(d,'u1').state));
+  Date.now=()=>kst('2027-01-15T01:00:00');maintain(d);
+  E.grantGift(d,E.user(d,'u0'),'designated',1);
+  const candidate=project(d,'u0').state.users.find(x=>x.id==='u1');
+  assert.equal(candidate.matchBlocked,'매칭 불가');
+  await assert.rejects(command(d,'u0','designate',{id:'u1'}),/매칭할 수 없는 상대/);
+  assert.equal(E.countGift(d,'u0','designated'),1);
+  E.grantGift(d,E.user(d,'u0'),'priority',1);
+  await command(d,'u0','priority');
+  const req=d.priorityRequests.find(x=>x.userId==='u0');
+  await assert.rejects(command(d,'master','priority-pair',{request:req.id,id:'u1'}),/차단/);
+  await command(d,'master','admin-block',{memberId:'u2',targetId:'u3'});
+  assert(E.permanentPairBlocked(d,'u3','u2'));
+  await command(d,'master','admin-unblock',{blockId:d.pairBlocks.find(x=>x.source==='master').id});
+  assert(!E.permanentPairBlocked(d,'u3','u2'));
+  assert(E.pvpJoinState(d.pvp,d,'u0','omok'));assert(E.pvpJoinState(d.pvp,d,'u1','omok'));assert.equal(d.pvp.matches.length,0);
+  assert(E.pvpJoinState(d.pvp,d,'u2','omok'));assert.equal(d.pvp.matches.length,1);
+ }finally{Date.now=old}
+});
+
+test('permanent block remains forbidden in Saturday and all swipe fallback tiers even if votes were already cast',async()=>{
+ const old=Date.now,start=kst('2027-01-08T21:00:00'),end=start+12*E.H;
+ try{
+  const d=fixture(2);d.swipeStart=start;Date.now=()=>start;maintain(d);
+  await command(d,'master','question',{text:'질문',options:['A','B','C']});
+  for(let i=0;i<2;i++)await command(d,'u'+i,'answer',{question:d.saturdayQuestion.id,date:E.nextSaturdayDate(d),choice:0});
+  for(let i=0;i<2;i++)await command(d,'u'+i,'swipe-vote',{start,token:d.swipeRound.cards.find(c=>c.id==='u'+(1-i)).token,liked:true});
+  await command(d,'master','admin-block',{memberId:'u0',targetId:'u1'});
+  assert.equal(project(d,'u0').state.swipe.total,0);
+  Date.now=()=>end;maintain(d);
+  assert.equal(d.rooms.length,0);assert.equal(d.swipeHistory[start].matchedCount,0);
  }finally{Date.now=old}
 });

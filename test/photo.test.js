@@ -66,6 +66,18 @@ test('worker photo route authenticates both participants and sends binary withou
  const path='/api/photo?room='+r.id+'&id='+p;
  for(const id of ['a','b']){const res=await actor.handle(req(id,path));assert.equal(res.status,200);assert.equal(res.headers.get('content-type'),'image/jpeg');assert.match(res.headers.get('cache-control'),/no-store/);assert.equal(Buffer.from(await res.arrayBuffer()).toString('base64'),photoMap.get(p))}
  for(const id of ['c','master'])assert.equal((await actor.handle(req(id,path))).status,404);
+ // Reports expose their contents only after the authenticated master asks
+ // to view this specific report. The standard photo route remains private.
+ const submitted=await actor.handle(req('b','/api/action',{action:'chat-report',payload:{roomId:r.id}}));
+ assert.equal(submitted.status,200);assert.equal((await submitted.json()).message,'리더진에게 신고가 접수 되었습니다.');
+ const reportId=d.chatReports[0].id,reportPath='/api/photo?report='+reportId+'&id='+p;
+ assert.equal((await actor.handle(req('master',reportPath))).status,404);
+ const state=await (await actor.handle(req('master','/api/state'))).json();assert.equal(state.state.chatReports[0].messageCount,1);assert.equal(state.state.chatReports[0].messages,undefined);
+ for(const id of ['a','b','c']){assert.equal((await actor.handle(req(id,reportPath))).status,404);assert.equal((await actor.handle(req(id,'/api/action',{action:'report-view',payload:{reportId}}))).status>=400,true)}
+ const reportResponse=await actor.handle(req('master','/api/action',{action:'report-view',payload:{reportId}}));assert.equal(reportResponse.status,200);
+ const reportBody=await reportResponse.json();assert.equal(reportBody.report.messages[0].photo.id,p);assert.equal(reportBody.state.chatReports[0].messages,undefined);
+ const evidence=await actor.handle(req('master',reportPath));assert.equal(evidence.status,200);assert.equal(Buffer.from(await evidence.arrayBuffer()).toString('base64'),photoMap.get(p));assert.equal((await actor.handle(req('master',path))).status,404);
+
  const over=await actor.handle(req('a','/api/action',{action:'message',payload:{message:'a'.repeat(19000),roomId:r.id}}));assert.equal(over.status,413);
 });
 test('Pages only proxies authenticated photo path, preserves JPEG and rejects other binary responses',async()=>{
@@ -74,4 +86,50 @@ test('Pages only proxies authenticated photo path, preserves JPEG and rejects ot
  const res=await onRequest({request,env});assert.equal(res.status,200);assert.deepEqual(Buffer.from(await res.arrayBuffer()),image);
  const bad=await onRequest({request:new Request('https://salmonchat.pages.dev/api/state'),env:{SALMON_BACKEND:{fetch:async()=>new Response(image,{headers:{'content-type':'image/jpeg'}})}}});assert.equal(bad.status,502);
  const post=await onRequest({request:new Request(request.url,{method:'POST'}),env});assert.equal(post.status,405);
+});
+
+test('chat report snapshots are private, immutable, idempotent and expire after seven days',async()=>{
+ const d=setup(),r=E.createRoom(d,'a','b'),t=Date.now();
+ r.messages.push({id:'first',from:'b',text:'신고 당시 대화',time:t},{id:'second',from:'a',text:'답장',time:t});
+ const res=await S.command(d,'a','chat-report',{roomId:r.id});
+ assert.equal(res.message,'리더진에게 신고가 접수 되었습니다.');
+ assert.equal(d.chatReports.length,1);
+ const q=d.chatReports[0];assert.equal(q.reporterId,'a');assert.equal(q.peerId,'b');assert.equal(q.messages.length,2);assert.equal(q.viewedAt,null);
+ await S.command(d,'a','chat-report',{roomId:r.id});assert.equal(d.chatReports.length,1);
+ for(const outsider of ['c','pending','master',null])await assert.rejects(S.command(d,outsider,'chat-report',{roomId:r.id}));
+ for(const id of ['a','b','c','pending',null]){
+  const state=S.project(d,id).state;
+  assert.equal(state.chatReports,undefined);
+  await assert.rejects(S.command(d,id,'report-view',{reportId:q.id}));
+  await assert.rejects(S.command(d,id,'report-delete',{reportId:q.id}));
+ }
+ assert.equal(S.project(d,'a').state.rooms[0].reportSubmitted,true);
+ assert.equal(S.project(d,'b').state.rooms[0].reportSubmitted,false);
+ const admin=S.project(d,'master').state;
+ assert.equal(admin.chatReports.length,1);assert.equal(admin.chatReports[0].messageCount,2);
+ assert(!JSON.stringify(admin).includes('신고 당시 대화'));assert.equal(admin.rooms[0].messages.length,0);
+ r.messages[0].text='수정된 대화';r.messages.push({id:'later',from:'b',text:'신고 이후 대화',time:t+1});
+ const viewed=(await S.command(d,'master','report-view',{reportId:q.id})).report;
+ assert.equal(viewed.messages.length,2);assert.equal(viewed.messages[0].text,'신고 당시 대화');assert(Number.isFinite(viewed.viewedAt));
+ assert(!JSON.stringify(viewed).includes('신고 이후 대화'));
+ E.endRoom(d,r,t+1,'종료');E.clean(d,t+12*E.H+2);
+ assert.equal(r.messages.length,0);assert.equal((await S.command(d,'master','report-view',{reportId:q.id})).report.messages[0].text,'신고 당시 대화');
+ await assert.rejects(S.command(d,'a','chat-report',{roomId:r.id}));
+ assert(S.maintain(d,null,q.createdAt+S.CHAT_REPORT_AGE));assert.equal(d.chatReports.length,0);
+ await assert.rejects(S.command(d,'master','report-view',{reportId:q.id}));
+});
+
+test('reported photographs persist in D1 only while a report or original reference survives',async()=>{
+ const db=new LocalD1();try{
+  const repo=new D1Store(db);await repo.load();const d=setup(),r=E.createRoom(d,'a','b');await repo.save(d);
+  const sent=await S.command(d,'a','message-photo',{roomId:r.id,image:JPEG}),p=sent.photoWrite.id;await repo.save(d,sent.photoWrite);
+  await S.command(d,'b','chat-report',{roomId:r.id});const q=d.chatReports[0];await repo.save(d);
+  assert(!S.canViewChatPhoto(d,'master',r.id,p));assert(!S.canViewReportedPhoto(d,'master',q.id,p));
+  await S.command(d,'master','report-view',{reportId:q.id});await repo.save(d);
+  assert(S.canViewReportedPhoto(d,'master',q.id,p));assert(!S.canViewReportedPhoto(d,'b',q.id,p));assert(!S.canViewReportedPhoto(d,'master','wrong-report',p));
+  E.endRoom(d,r,Date.now(),'종료');E.clean(d,r.ended+12*E.H+1);await repo.save(d);
+  assert.equal(r.messages.length,0);assert(await repo.getPhoto(p));
+  const next=new D1Store(db),state=await next.load();assert(S.canViewReportedPhoto(state,'master',q.id,p));assert.equal(state.chatReports[0].messages[0].photo.id,p);
+  await S.command(state,'master','report-delete',{reportId:q.id});await next.save(state);assert.equal(await next.getPhoto(p),null);assert(!S.canViewReportedPhoto(state,'master',q.id,p));
+ }finally{db.db.close()}
 });

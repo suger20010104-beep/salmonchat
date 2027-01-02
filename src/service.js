@@ -6,8 +6,8 @@ export const digest=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode
 const randomToken=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const equal=(a,b)=>{if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0};
 export async function hashPassword(p,salt=randomToken()){const key=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveBits']);let hash=hex(await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256));return {passwordSalt:salt,passwordHash:hash}}
-export function freshState(){return P.normalizePush({...E.initial(),users:[],sessions:{},loginLimits:{},solos:{},pvp:{queue:[],matches:[]},revision:0})}
-export function normalizeState(d){P.normalizePush(d);d.sessions??={};d.queueSlot??=null;d.queueBatchPending??=false;d.dailyUsage??={};d.boardPosts??=[];d.swipeStart??=null;d.swipeRound??=null;d.swipeHistory??={};d.matchLogDeleted??={};d.swipeReportDeleted??={};d.loginLimits??={};d.solos??={};d.coinPrices??={};if((d.coinPriceDefaultsVersion??0)<2){if(!Object.hasOwn(d.coinPrices,'gamepass'))d.coinPrices.gamepass=E.DEFAULT_COIN_PRICES.gamepass;d.coinPriceDefaultsVersion=2;d.revision=(d.revision??0)+1}d.pvp??={queue:[],matches:[]};d.revision??=0;d.dayMode='real';d.clockOffset=0;return d}
+export function freshState(){return P.normalizePush({...E.initial(),users:[],chatReports:[],sessions:{},loginLimits:{},solos:{},pvp:{queue:[],matches:[]},revision:0})}
+export function normalizeState(d){P.normalizePush(d);d.sessions??={};d.chatReports??=[];d.pairBlocks??=[];d.blockRequests??=[];d.queueSlot??=null;d.queueBatchPending??=false;d.dailyUsage??={};d.boardPosts??=[];d.swipeStart??=null;d.swipeRound??=null;d.swipeHistory??={};d.matchLogDeleted??={};d.swipeReportDeleted??={};d.loginLimits??={};d.solos??={};d.coinPrices??={};if((d.coinPriceDefaultsVersion??0)<2){if(!Object.hasOwn(d.coinPrices,'gamepass'))d.coinPrices.gamepass=E.DEFAULT_COIN_PRICES.gamepass;d.coinPriceDefaultsVersion=2;d.revision=(d.revision??0)+1}d.pvp??={queue:[],matches:[]};d.revision??=0;d.dayMode='real';d.clockOffset=0;return d}
 export class ApiError extends Error{constructor(message,status=400){super(message);this.status=status}}
 const fail=(msg,status=400)=>{throw new ApiError(msg,status)}, check=(ok,msg='현재 실행할 수 없어요.',status=400)=>{if(!ok)fail(msg,status)};
 const text=(v,max,min=1)=>{check(typeof v==='string','입력값을 확인해 주세요.');let s=v.trim();check(s.length>=min&&s.length<=max,'입력 길이를 확인해 주세요.');return s};
@@ -53,6 +53,62 @@ export function canViewChatPhoto(d,id,roomId,photoId,t=Date.now()){
  if(!id||id==='master'||E.user(d,id)?.status!=='approved'||!photoKey(roomId)||!photoKey(photoId))return false;
  const has=r=>r?.id===roomId&&r.pair.includes(id)&&r.messages.some(m=>m.photo?.id===photoId);
  return d.rooms.some(r=>!r.purged&&(!r.ended?t<r.expires:t<r.ended+12*E.H)&&has(r))||(d.saves[id]||[]).some(has)
+}
+// Reports are immutable snapshots of only the reported room at submission.
+export const CHAT_REPORT_AGE=7*24*E.H;
+const activeReports=(d,t=Date.now())=>(d.chatReports||[]).filter(q=>q.createdAt+CHAT_REPORT_AGE>t);
+function reportSummary(q){const {messages,...summary}=q;return {...structuredClone(summary),messageCount:messages.length}}
+export function canViewReportedPhoto(d,id,reportId,photoId,t=Date.now()){
+ if(id!=='master'||!photoKey(reportId)||!photoKey(photoId))return false;
+ const q=activeReports(d,t).find(q=>q.id===reportId);
+ return !!(q&&Number.isFinite(q.viewedAt)&&q.messages.some(m=>m.photo?.id===photoId))
+}
+function submitChatReport(d,r,id,t=Date.now()){
+ const peer=E.opposite(r,id),other=E.user(d,peer);
+ check(other?.status==='approved'&&!other.demoBot&&!r.purged,'신고할 수 있는 회원 대화가 아니에요.',409);
+ d.chatReports??=[];
+ if(activeReports(d,t).some(q=>q.roomId===r.id&&q.reporterId===id))return {message:'리더진에게 신고가 접수 되었습니다.'};
+ const participants=r.pair.map(k=>({id:k,nick:r.nicks[k]||E.user(d,k)?.nick||'탈퇴 회원',alias:r.aliases[k]||''}));
+ const messages=structuredClone(r.messages);
+ d.chatReports.unshift({id:E.uid(),roomId:r.id,reporterId:id,peerId:peer,participants,startedAt:r.started,createdAt:t,viewedAt:null,messages});
+ return {message:'리더진에게 신고가 접수 되었습니다.'}
+}
+// Pair-level, account-ID based exclusion independent of the weekly history.
+function blockPair(d,a,b,source,actor,requestId=null){
+ check(a!==b&&E.user(d,a)&&E.user(d,b)&&!E.user(d,a).demoBot&&!E.user(d,b).demoBot,'차단할 회원을 확인해 주세요.',400);
+ d.pairBlocks??=[];
+ const existing=d.pairBlocks.find(q=>q.pair.includes(a)&&q.pair.includes(b));
+ const t=Date.now();
+ if(existing){
+  // A later member-requested block cannot be undone as an admin-only setting.
+  if(existing.source==='master'&&source!=='master'){existing.source=source;existing.actorId=actor;existing.requestId=requestId;existing.updatedAt=t}
+ }else d.pairBlocks.push({id:E.uid(),pair:[a,b],source,actorId:actor,requestId,createdAt:t});
+ // Terminate any currently linked chat without identifying the initiator.
+ for(const room of d.rooms)if(!room.ended&&room.pair.includes(a)&&room.pair.includes(b))E.endRoom(d,room,t,'대화 종료');
+}
+function requestBlock(d,u,v){
+ const targetName=text(v.name,80),reason=text(v.reason,500);
+ check(targetName.toLowerCase()!==u.nick.toLowerCase(),'본인은 차단할 수 없어요.');
+ d.blockRequests??=[];
+ const ownPending=d.blockRequests.filter(q=>q.requesterId===u.id&&q.status==='pending');
+ if(ownPending.some(q=>q.targetName.toLowerCase()===targetName.toLowerCase()))return {message:'차단 요청이 리더진에게 접수되었어요.'};
+ check(ownPending.length<10,'확인 대기 중인 차단 요청을 먼저 처리해 주세요.',409);
+ // Resolve a known login nickname server-side, but do not confirm membership
+ // or expose the other member's identity to the requesting client.
+ const target=d.users.find(x=>x.id!==u.id&&!x.demoBot&&x.nick.toLowerCase()===targetName.toLowerCase());
+ d.blockRequests.unshift({id:E.uid(),requesterId:u.id,requesterNick:u.nick,targetName,targetId:target?.id||null,reason,status:'pending',createdAt:Date.now(),resolvedAt:null});
+ return {message:'차단 요청이 리더진에게 접수되었어요.'}
+}
+function reviewBlockRequest(d,v,approve){
+ const q=(d.blockRequests||[]).find(x=>x.id===v.requestId&&x.status==='pending');
+ check(q,'이미 처리되었거나 없는 차단 요청이에요.',404);
+ if(approve){
+  const target=E.user(d,v.targetId||q.targetId);
+  check(target&&E.user(d,q.requesterId)&&target.id!==q.requesterId&&!target.demoBot,'차단할 회원을 선택해 주세요.');
+  blockPair(d,q.requesterId,target.id,'request',q.requesterId,q.id);q.targetId=target.id
+ }
+ q.status=approve?'approved':'rejected';q.resolvedAt=Date.now();
+ return {message:approve?'차단 요청을 승인했어요. 두 회원은 더 이상 매칭되지 않아요.':'차단 요청을 반려했어요.'}
 }
 const chatMessageId=(m,i)=>typeof m.id==='string'&&m.id?m.id:'legacy:'+i;
 const publicUser=u=>{if(!u)return null;let {passwordHash,passwordSalt,...rest}=u;return rest};
@@ -103,7 +159,7 @@ function soloAction(d,id,v){let s=d.solos[id];check(s&&s.game===v.game&&s.g.roun
  else if(s.game==='sudoku'){check(E.applySudokuAction(g,v.action,integer(v.index,0,80),integer(v.value,0,9)),'입력할 수 없는 칸이에요.');if(g.won)settleSolo(d,id,s,'스도쿠를 완성했어요!')}
  s.updated=Date.now();return {}
 }
-export function maintain(d,id=null,t=Date.now()){let changed=archiveLegacySwipe(d);changed=E.clean(d,t)||changed;changed=E.processMatching(d,t)||changed;for(let [k,s] of Object.entries(d.sessions))if(s.expires<=t){delete d.sessions[k];changed=true}changed=P.prunePush(d,t)||changed;for(let [k,v] of Object.entries(d.loginLimits))if(t-v.start>10*60*1000){delete d.loginLimits[k];changed=true}
+export function maintain(d,id=null,t=Date.now()){let changed=archiveLegacySwipe(d);if((d.chatReports||[]).some(q=>q.createdAt+CHAT_REPORT_AGE<=t)){d.chatReports=activeReports(d,t);changed=true}changed=E.clean(d,t)||changed;changed=E.processMatching(d,t)||changed;for(let [k,s] of Object.entries(d.sessions))if(s.expires<=t){delete d.sessions[k];changed=true}changed=P.prunePush(d,t)||changed;for(let [k,v] of Object.entries(d.loginLimits))if(t-v.start>10*60*1000){delete d.loginLimits[k];changed=true}
  if(id&&id!=='master'){if(d.solos[id])changed=advanceSolo(d,id,d.solos[id],t)||changed;changed=E.pvpTouch(d.pvp,d,id,t)||changed}
  for(let m of d.pvp.matches){if(m.status==='playing'&&m.players.every(p=>t-m.seen[p]>=E.PVP_TIMEOUT)){E.pvpFinish(m,null,'양측 접속 종료',t);changed=true}if(m.status==='finished'&&!m.settled)changed=E.pvpSettle(d,m)||changed}
  return changed}
@@ -184,9 +240,9 @@ function adminMatchGroups(d){
 }
 export function project(d,id,sessionHash=''){const base={version:1,dayMode:'real',clockOffset:0,users:[],rooms:[],boardPosts:[],queue:[],queueSlot:null,dailyUsage:{},weeklyPurchases:{},saves:{},gifts:{},giftLogs:[],priorityRequests:[],saturdayQuestion:id?d.saturdayQuestion:null,saturdayAnswers:{},coins:{},coinPrices:d.coinPrices,coinPriceDefaultsVersion:d.coinPriceDefaultsVersion,coinLogs:[],miniGameResults:[]};let pvp={queue:[],matches:[]},solo=null;
  base.boardPosts=boardProjection(d,id);base.swipe=E.swipeProjection(d,id);
- if(id==='master'){Object.assign(base,{users:d.users.map(publicUser),rooms:d.rooms.filter(r=>!d.matchLogDeleted?.[r.id]&&!d.swipeReportDeleted?.[swipeRoomStart(r)]).map(r=>safeRoom(r,id,true)),activeMatchCount:d.rooms.filter(r=>!r.ended).length,matchGroups:adminMatchGroups(d),queue:d.queue,queueSlot:d.queueSlot,gifts:d.gifts,giftLogs:d.giftLogs.slice(0,200),priorityRequests:d.priorityRequests.map(q=>q.status==='pending'?{...q,matchBlockedTargets:Object.fromEntries(E.pairExclusionMap(d,q.userId))}:q),saturdayAnswers:d.saturdayAnswers,coins:d.coins,coinLogs:d.coinLogs.slice(0,100)})}
- else if(id){let u=E.user(d,id);if(u){if(u.status==='approved'){base.pushPublicKey=d.pushKeys?.publicKey||null;base.pushEnabled=P.pushDeviceEnabled(d,id,sessionHash)}base.users.push(publicUser(u));const canPick=E.canUseDesignated(d,u),pairBlocks=canPick?E.pairExclusionMap(d,id):null;
- for(const other of d.users){if(other.id===id||other.status!=='approved'||!canPick)continue;base.users.push({id:other.id,nick:other.alias,alias:other.alias,status:'approved',busy:!!E.active(d,other.id),priorityPending:!!E.pendingPriority(d,other.id),matchBlocked:pairBlocks?.get(other.id)||'',...(canPick?{relationship:other.relationship,position:other.position,appeal:other.appeal}:{})})}
+ if(id==='master'){Object.assign(base,{chatReports:activeReports(d).map(reportSummary),pairBlocks:structuredClone(d.pairBlocks||[]),blockRequests:structuredClone(d.blockRequests||[]),users:d.users.map(publicUser),rooms:d.rooms.filter(r=>!d.matchLogDeleted?.[r.id]&&!d.swipeReportDeleted?.[swipeRoomStart(r)]).map(r=>safeRoom(r,id,true)),activeMatchCount:d.rooms.filter(r=>!r.ended).length,matchGroups:adminMatchGroups(d),queue:d.queue,queueSlot:d.queueSlot,gifts:d.gifts,giftLogs:d.giftLogs.slice(0,200),priorityRequests:d.priorityRequests.map(q=>q.status==='pending'?{...q,matchBlockedTargets:Object.fromEntries(E.pairExclusionMap(d,q.userId))}:q),saturdayAnswers:d.saturdayAnswers,coins:d.coins,coinLogs:d.coinLogs.slice(0,100)})}
+ else if(id){let u=E.user(d,id);if(u){if(u.status==='approved'){base.myBlockRequests=(d.blockRequests||[]).filter(q=>q.requesterId===id).map(q=>({id:q.id,targetName:q.targetName,reason:q.reason,status:q.status,createdAt:q.createdAt,resolvedAt:q.resolvedAt}));base.pushPublicKey=d.pushKeys?.publicKey||null;base.pushEnabled=P.pushDeviceEnabled(d,id,sessionHash)}base.users.push(publicUser(u));const canPick=E.canUseDesignated(d,u),pairBlocks=canPick?E.pairExclusionMap(d,id):null;
+ for(const other of d.users){if(other.id===id||other.status!=='approved'||!canPick)continue;base.users.push({id:other.id,nick:other.alias,alias:other.alias,status:'approved',busy:!!E.active(d,other.id),priorityPending:!!E.pendingPriority(d,other.id),matchBlocked:pairBlocks?.get(other.id)==='차단된 상대'?'매칭 불가':pairBlocks?.get(other.id)||'',...(canPick?{relationship:other.relationship,position:other.position,appeal:other.appeal}:{})})}
  // Only the corresponding, approved, active chat participant receives the
  // peer's whitelisted bio. Keep it out of persisted rooms and saved archives.
  const t=Date.now();
@@ -195,6 +251,7 @@ export function project(d,id,sessionHash=''){const base={version:1,dayMode:'real
   if(!r.ended&&t<r.expires&&u.status==='approved'&&peer?.status==='approved'){
    out.peerProfile=Object.fromEntries(['relationship','position','appeal'].map(key=>[key,typeof peer[key]==='string'?peer[key]:'']));
    out.canGuessIdentity=canGuessIdentity(d,r,id,t);
+   out.reportSubmitted=activeReports(d,t).some(q=>q.roomId===r.id&&q.reporterId===id);
    if(r.identityGuesses?.[id])out.identityGuess=structuredClone(r.identityGuesses[id]);
   }
   return out
@@ -218,6 +275,24 @@ export async function command(d,id,cmd,v={},context={}){
  if(cmd==='profile'){check(u,'회원만 수정할 수 있어요.');Object.assign(u,cleanBio(v));E.ensureSwipeRound(d,Date.now());return {message:'자기소개서를 저장했어요.'}}
  if(cmd==='password'){let target=master?E.user(d,v.id):u;check(target,'회원을 찾을 수 없어요.');if(!master){let p=await hashPassword(typeof v.old==='string'?v.old.slice(0,80):'',target.passwordSalt);check(equal(p.passwordHash,target.passwordHash),'기존 비밀번호가 올바르지 않아요.')}Object.assign(target,await hashPassword(password(v.password)));if(master)revoke(d,target.id);return {message:'비밀번호를 변경했어요.'}}
  if(master){
+  if(cmd==='admin-block'){
+   blockPair(d,v.memberId,v.targetId,'master','master');
+   return {message:'두 회원이 서로 매칭되지 않도록 차단했어요.'}
+  }
+  if(cmd==='admin-unblock'){
+   const q=(d.pairBlocks||[]).find(x=>x.id===v.blockId);
+   check(q&&q.source==='master','회원 요청으로 설정된 차단은 해제할 수 없어요.',403);
+   d.pairBlocks=d.pairBlocks.filter(x=>x.id!==q.id);
+   return {message:'마스터가 설정한 차단을 해제했어요. 기존 주간 매칭 조건은 유지돼요.'}
+  }
+  if(cmd==='block-request-approve'||cmd==='block-request-reject')return reviewBlockRequest(d,v,cmd==='block-request-approve');
+  if(cmd==='report-view' ||cmd==='report-delete'){
+   const q=activeReports(d).find(q=>q.id===v.reportId);
+   check(q,'신고 기록이 없거나 보관 기간이 지났어요.',404);
+   if(cmd==='report-delete'){d.chatReports=d.chatReports.filter(x=>x.id!==q.id);return {message:'신고 기록을 삭제했어요.'}}
+   if(!Number.isFinite(q.viewedAt))q.viewedAt=Date.now();
+   return {report:structuredClone(q)};
+  }
   if(cmd==='match-result-delete'){
    d.matchLogDeleted??={};d.swipeReportDeleted??={};d.swipeHistory??={};
    if(typeof v.roomId==='string'){
@@ -261,7 +336,7 @@ export async function command(d,id,cmd,v={},context={}){
  }
  if(cmd==='priority-cancel'){let q=d.priorityRequests.find(x=>x.id===v.id&&x.status==='pending');check(q&&(master||q.userId===id),'요청을 취소할 수 없어요.');q.status='cancelled';q.resolvedAt=Date.now();if(E.user(d,q.userId))E.giftChange(d,q.userId,'priority',1,'반환');return {message:'우선 매칭권을 반환했어요.'}}
  check(!master&&u?.status==='approved','승인된 회원만 이용할 수 있어요.',403);
- if(['message','message-photo','message-read','message-edit','identity-request','identity-guess','identity-accept','identity-decline','extend-request','extend-accept','extend-decline','leave'].includes(cmd)){r=E.activeRooms(d,id).find(room=>room.id===v.roomId);check(r&&Date.now()<r.expires,'해당 대화가 종료되었거나 접근할 수 없어요. 대화방을 다시 확인해 주세요.',409)}
+ if(['message','message-photo','message-read','message-edit','chat-report','chat-block','identity-request','identity-guess','identity-accept','identity-decline','extend-request','extend-accept','extend-decline','leave'].includes(cmd)){r=E.activeRooms(d,id).find(room=>room.id===v.roomId);check(r&&Date.now()<r.expires,'해당 대화가 종료되었거나 접근할 수 없어요. 대화방을 다시 확인해 주세요.',409)}
  switch(cmd){
  case 'push-config':{
   const hash=context.sessionHash;check(hash&&authenticate(d,hash)===id,'로그인한 기기에서 알림을 설정해 주세요.',401);
@@ -323,6 +398,13 @@ export async function command(d,id,cmd,v={},context={}){
   if(E.activeInSlot(d,id,w.slot))return {goto:'chat',message:'같은 답을 고른 상대와 연결됐어요.'};
   return {message:'답변 제출 및 자동 매칭 신청이 완료됐어요. 같은 답을 고른 상대를 기다리고 있어요.'}
  }
+ case 'block-request':return requestBlock(d,u,v);
+ case 'chat-block':{
+  const peer=E.opposite(r,id);check(E.user(d,peer)?.status==='approved'&&!E.user(d,peer)?.demoBot,'차단할 수 있는 회원 대화가 아니에요.',409);
+  blockPair(d,id,peer,'chat',id);
+  return {goto:E.active(d,id)?'chat':'history',message:'차단되었습니다. 앞으로 이 상대와 다시 매칭되지 않아요.'}
+ }
+ case 'chat-report':return submitChatReport(d,r,id);
  case 'message':{check(r&&!r.ended&&Date.now()<r.expires,'대화가 종료됐어요.');let msg=text(v.message,1000);check(r.messages.length<10000,'이 대화의 저장 한도에 도달했어요.');let prev=r.messages.findLast(x=>x.from===id);check(!prev||Date.now()-prev.time>=200,'메시지를 조금 천천히 보내 주세요.',429);const m={id:E.uid(),from:id,text:msg,time:Date.now()};r.messages.push(m);P.queueMessagePush(d,r,id,m,m.time);return {}}
  case 'message-photo':{
   const t=Date.now();
@@ -368,7 +450,7 @@ export async function command(d,id,cmd,v={},context={}){
  case 'save-room':{let room=d.rooms.find(x=>x.id===v.id&&x.pair.includes(id)&&x.ended&&!x.purged&&Date.now()<x.ended+12*E.H),list=d.saves[id]??=[];check(room&&list.length<5&&!list.some(x=>x.id===v.id),'저장 기간이 지났거나 최대 5개를 저장했어요.');list.unshift({...safeRoom(room,id),peer:E.peerName(room,id),savedAt:Date.now()});return {message:'대화를 저장했어요.'}}
  case 'unsave':d.saves[id]=(d.saves[id]||[]).filter(x=>x.id!==v.id);return {message:'저장 대화를 삭제했어요.'};
  case 'buy':{const t=Date.now(),p=E.coinPrice(d,v.type);check(Object.hasOwn(E.GIFT_TYPES,v.type)&&p!==null&&p===v.price&&E.coinBalance(d,id)>=p,'가격이 변경되었거나 코인이 부족해요.');check(E.weeklyPurchases(d,id,t).counts[v.type]<E.WEEKLY_ITEM_LIMIT,'이번 주 구매 한도를 모두 사용했어요. 매주 월요일 00시에 재고가 충전됩니다.',409);check(E.coinChange(d,id,-p,'아이템 구매',E.GIFT_TYPES[v.type].name));E.giftChange(d,id,v.type,1,'구매',t);return {message:'아이템을 구매했어요.'}}
- case 'designate':{let t=E.user(d,v.id);check(E.canUseDesignated(d,u)&&t&&E.approvedOthers(d,id).some(x=>x.id===t.id),'현재 상대를 지정할 수 없어요.');const blocked=E.selectionStatus(d,t,false,id);check(!blocked,blocked?blocked+'입니다. 현재 매칭할 수 없어요.':'현재 상대를 지정할 수 없어요.',409);E.createRoom(d,id,t.id,'designated');E.giftChange(d,id,'designated',-1,'사용');return {goto:'chat',message:'지정권을 사용했어요.'}}
+ case 'designate':{let t=E.user(d,v.id);check(E.canUseDesignated(d,u)&&t&&E.approvedOthers(d,id).some(x=>x.id===t.id),'현재 상대를 지정할 수 없어요.');const blocked=E.selectionStatus(d,t,false,id);check(!blocked,blocked==='차단된 상대'?'현재 매칭할 수 없는 상대예요.':blocked?blocked+'입니다. 현재 매칭할 수 없어요.':'현재 상대를 지정할 수 없어요.',409);E.createRoom(d,id,t.id,'designated');E.giftChange(d,id,'designated',-1,'사용');return {goto:'chat',message:'지정권을 사용했어요.'}}
  case 'priority':check(E.normalizePosition(u.position),'프로필의 포지션을 먼저 수정해 주세요.');check(!r&&!E.pendingPriority(d,id)&&E.countGift(d,id,'priority')>0&&E.saturdayEligible(d,id),'현재 우선 매칭권을 사용할 수 없어요.');E.giftChange(d,id,'priority',-1,'사용');d.priorityRequests.push({id:E.uid(),userId:id,status:'pending',requestedAt:Date.now()});d.queue=d.queue.filter(x=>x!==id);return {goto:'gifts',message:'우선 매칭을 요청했어요.'};
  case 'theme':{check(E.countGift(d,id,'theme')>0,'테마 변경권이 필요해요.');let err=E.themeError(v.theme);check(!err,err);let theme=Object.fromEntries(E.THEME_ROLES.map(([k])=>[k,v.theme[k].toLowerCase()]));let old=E.getPersonalTheme(u)||E.DEFAULT_THEME;check(E.THEME_ROLES.some(([k])=>old[k]!==theme[k]),'현재 테마와 같아요.');u.personalTheme=theme;E.giftChange(d,id,'theme',-1,'사용');return {message:'테마를 적용했어요.'}}
  case 'font':check(E.countGift(d,id,'font')>0&&E.PERSONAL_FONTS.some(x=>x.key===v.font)&&u.personalFont!==v.font,'글꼴 변경권 또는 선택한 글꼴을 확인하세요.');u.personalFont=v.font;E.giftChange(d,id,'font',-1,'사용');return {message:'글꼴을 적용했어요.'};

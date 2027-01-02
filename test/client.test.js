@@ -7,7 +7,7 @@ import {freshState,authCommand,command,project,maintain,digest} from '../src/ser
 const code=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const env={MASTER_PASSWORD:'test-only-admin-secret-123',MASTER_NICK:'master'};
 function client(d,opts={}){let id=null,sessionHash='',handlers={},sessions=new Map(),els={app:{innerHTML:'',addEventListener(){}},'modal-root':{innerHTML:''},toast:{innerHTML:'',classList:{add(){},remove(){}}}};
- const fetch=async(url,opts)=>{try{if(opts.method==='GET'){maintain(d,id);return {json:async()=>project(d,id,sessionHash)}}let {action,payload}=JSON.parse(opts.body);let result={};if(['signup','login','master-login','logout'].includes(action)){result=await authCommand(d,action,payload,env,'mock-client-'+(id||payload.nick),sessionHash);id=result.id;if(result.token)sessionHash=await digest(result.token);if(result.clearCookie)sessionHash=''}else result=await command(d,id,action,payload,{sessionHash});maintain(d,id);d.revision++;return {json:async()=>({...project(d,id,sessionHash),message:result?.message,goto:result?.goto})}}catch(e){return {json:async()=>({...project(d,id,sessionHash),error:e.message})}}};
+ const fetch=async(url,opts)=>{try{if(opts.method==='GET'){maintain(d,id);return {json:async()=>project(d,id,sessionHash)}}let {action,payload}=JSON.parse(opts.body);let result={};if(['signup','login','master-login','logout'].includes(action)){result=await authCommand(d,action,payload,env,'mock-client-'+(id||payload.nick),sessionHash);id=result.id;if(result.token)sessionHash=await digest(result.token);if(result.clearCookie)sessionHash=''}else result=await command(d,id,action,payload,{sessionHash});maintain(d,id);d.revision++;return {json:async()=>({...project(d,id,sessionHash),message:result?.message,goto:result?.goto,report:result?.report})}}catch(e){return {json:async()=>({...project(d,id,sessionHash),error:e.message})}}};
  let ctx=vm.createContext({console,crypto:webcrypto,TextEncoder,Uint8Array,atob,btoa,Intl,Date,Math,structuredClone,fetch,URL,localStorage:opts.localStorage||{getItem(){throw Error('localStorage unavailable')},setItem(){throw Error('localStorage unavailable')}},sessionStorage:opts.sessionStorage||{getItem(){return null},setItem(){},removeItem(){}},navigator:opts.navigator,document:{getElementById:n=>els[n]||null,querySelector:()=>null,addEventListener(n,f){(handlers[n]??=[]).push(f)},activeElement:null,visibilityState:'visible'},window:{addEventListener(){},...opts.window},setInterval(){return 1},clearInterval(){},setTimeout(){return 1},clearTimeout(){},FormData:class{constructor(f){return Object.entries(f.values)}},assert,handlers});vm.runInContext(code,ctx);return x=>vm.runInContext(x,ctx)
 }
 test('production app renders and uses server sessions and game state',async()=>{let d=freshState(),a=client(d),master=client(d);await new Promise(r=>setTimeout(r,5));a("assert(app.innerHTML.includes('회원가입'));assert(!app.innerHTML.includes('마스터 체험'))");await a("liveRequest('signup',{nick:'프로필A',password:'goodpass123',relationship:'없음',position:'M',appeal:'인사'},true)");let id=a('getSession()');assert(id);a("assert(app.innerHTML.includes('승인 대기 중'))");await master("liveRequest('master-login',{nick:'master',password:'test-only-admin-secret-123'},true)");await master("liveRequest('alias',{id:"+JSON.stringify(id)+",alias:'달빛',approve:true},true)");await a("liveFetch(null,true)");a("assert(app.innerHTML.includes('미니게임'));assert(!app.innerHTML.includes('미리보기 설정'));assert(!app.innerHTML.includes('데모 상대와 체험'));openBlockGame(read(),currentUser(read()));assert(page==='blockgame')");await a("liveRequest('solo-start',{game:'blocks'},true)");a("assert.equal(blockSession.status,'playing');assert.equal(blockSession.piece.cells.length,4)");await a("liveSoloAction('blocks','hold')");a("assert(blockSession.holdUsed)");await a("liveSoloAction('blocks','finish',{},true)");a("assert.equal(blockSession.status,'finished');navTo('home');assert.equal(page,'home');openPvpLobby('omok');assert(app.innerHTML.includes('대결 상대 찾기'))");await a("liveRequest('pvp-join',{game:'omok'},true)");a("assert(app.innerHTML.includes('상대를 기다리는 중'))");await a("liveRequest('logout',{},true)");a("assert(!getSession());assert(app.innerHTML.includes('로그인'))")})
@@ -1024,5 +1024,55 @@ test('read receipt viewport clipping uses offset as well as height on iOS',async
  document.getElementById=id=>id==='messages'?list:id==='message-form'?form:getOld(id);
  let sent=null;liveRequest=(action,payload)=>{sent={action,payload};return Promise.resolve()};
  assert(syncReadReceipts());assert.equal(sent.action,'message-read');assert.deepEqual(Array.from(sent.payload.messageIds),['visible']);
+ `);
+});
+
+test('chat header report action, member confirmation, master popup and report list respect explicit transcript viewing',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ await a(`(async()=>{
+ const d=initial(),me={id:'a',nick:'회원A',alias:'연어',status:'approved',position:'M'},peer={id:'b',nick:'회원B',alias:'수달',status:'approved',position:'M'};
+ d.users=[me,peer];const r=createRoom(d,'a','b');r.messages.push({id:'first',from:'b',text:'대화 전문 <확인>',time:Date.now()});
+ liveApply({id:'a',state:d,revision:1},true);
+ assert(app.innerHTML.includes('class="btn chat-report-btn"'));assert(app.innerHTML.indexOf('data-action="chat-report"')<app.innerHTML.indexOf('id="chat-menu-toggle"'));
+ confirmChatReport(r.id);let modalHtml=document.getElementById('modal-root').innerHTML;
+ assert(modalHtml.includes('신고 시점까지의 전체 대화와 사진'));assert(modalHtml.includes('data-action="chat-report-confirm"'));closeModal();
+ r.reportSubmitted=true;assert.match(chatMember(d,me),/class="btn chat-report-btn"[^>]+disabled/);delete r.reportSubmitted;
+ const q={id:'report1',roomId:r.id,reporterId:'a',peerId:'b',participants:[{id:'a',nick:'회원A',alias:'연어'},{id:'b',nick:'회원B',alias:'수달'}],createdAt:Date.now(),viewedAt:null,messageCount:1};
+ const admin=initial();admin.chatReports=[];admin.users=[me,peer];
+ liveApply({id:'master',state:structuredClone(admin),revision:2},true);assert(!modalOpen);
+ admin.chatReports=[q];liveApply({id:'master',state:structuredClone(admin),revision:3},false);
+ modalHtml=document.getElementById('modal-root').innerHTML;
+ assert(modalHtml.includes('신고가 들어왔습니다.'));assert(modalHtml.includes('대화 내용을 열람하시겠습니까?'));assert(!modalHtml.includes('대화 전문 &lt;확인&gt;'));
+ closeModal();render();assert(!modalOpen);page='reports';render();assert(app.innerHTML.includes('신고 관리'));assert(app.innerHTML.includes('미열람'));assert(!app.innerHTML.includes('대화 전문 &lt;확인&gt;'));
+ const detail={...q,viewedAt:Date.now(),messages:r.messages};
+ const oldRequest=liveRequest;let requested=false;liveRequest=async(action,payload)=>{assert.equal(action,'report-view');assert.equal(payload.reportId,q.id);requested=true;return {report:detail}};
+ await openChatReport(q.id);assert(requested);modalHtml=document.getElementById('modal-root').innerHTML;
+ assert(modalHtml.includes('신고된 대화 전문'));assert(modalHtml.includes('대화 전문 &lt;확인&gt;'));assert(modalHtml.includes('회원B (수달)'));
+ liveRequest=oldRequest;
+ })()`);
+});
+
+test('block controls render above notification settings, in chat menu, and master member and request management',async()=>{
+ const a=client(freshState());await new Promise(r=>setTimeout(r,5));
+ a(`
+ const d=initial(),me={id:'a',nick:'회원A',alias:'연어',status:'approved',position:'M'},peer={id:'b',nick:'회원B',alias:'수달',status:'approved',position:'M'};
+ d.users=[me,peer];const r=createRoom(d,'a','b');
+ d.myBlockRequests=[{id:'q',targetName:'회원B',reason:'사유',status:'pending'}];
+ liveApply({id:'a',state:d,revision:1},true);page='profile';render();
+ assert(app.innerHTML.indexOf('data-action="block-request-open"')>=0);
+ assert(app.innerHTML.indexOf('data-action="block-request-open"')<app.innerHTML.indexOf('새 메시지 알림'));
+ assert(app.innerHTML.includes('승인 대기'));openBlockRequest();
+ let markup=document.getElementById('modal-root').innerHTML;
+ assert(markup.includes('name="name"'));assert(markup.includes('name="reason"'));assert(markup.includes('차단 요청하기'));closeModal();
+ page='chat';chatMenuRoomId=r.id;render();
+ assert(app.innerHTML.includes('data-action="chat-block"'));confirmChatBlock();
+ markup=document.getElementById('modal-root').innerHTML;assert(markup.includes('data-action="chat-block-confirm"'));assert(markup.includes('현재 대화는 종료'));closeModal();
+ d.blockRequests=[{id:'q',requesterId:'a',requesterNick:'회원A',targetName:'회원B',targetId:'b',reason:'사유 <확인>',status:'pending',createdAt:Date.now()}];d.pairBlocks=[];
+ liveApply({id:'master',state:d,revision:2},true);page='members';render();
+ assert(app.innerHTML.includes('data-action="admin-block-open"'));
+ openAdminBlockMember('a');markup=document.getElementById('modal-root').innerHTML;
+ assert(markup.includes('회원 차단 설정'));assert(markup.includes('value="b"'));assert(!markup.includes('value="a"'));closeModal();
+ page='blocks';render();assert(app.innerHTML.includes('차단 요청'));assert(app.innerHTML.includes('사유 &lt;확인&gt;'));openBlockRequestReview('q');
+ markup=document.getElementById('modal-root').innerHTML;assert(markup.includes('value="b" selected'));assert(markup.includes('승인하고 차단하기'));
  `);
 });
